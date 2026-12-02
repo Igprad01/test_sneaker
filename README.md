@@ -1,6 +1,6 @@
 # Toko Langkah — Alat Rekonsiliasi Stok & Pesanan
 
-Program Laravel (PHP 8.3+) dengan **database relasional MySQL**. Antarmuka utama yang memenuhi tugas adalah **perintah terminal (Artisan)**; sebagai tambahan, tersedia halaman web Tailwind di `/toko` yang memakai logika yang sama. MySQL dipilih agar penguji bisa langsung menjalankan dari kosong tanpa server database tambahan; skema dan query tetap kompatibel dengan MySQL (cukup ubah `DB_*` di `.env`).
+Program Laravel (PHP 8.3+) dengan **database relasional MySQL**. Antarmuka utama yang memenuhi tugas adalah **perintah terminal (Artisan)**; sebagai tambahan, tersedia halaman web Tailwind di `/toko` yang memakai logika yang sama. Skema dan query juga tetap kompatibel dengan SQLite/MariaDB (cukup ubah `DB_*` di `.env`).
 
 Semua data bisnis berasal dari empat file di `data/` dan **tidak ada file Excel yang diubah**. Setiap baris yang disimpan mencatat `source_file`, `source_sheet`, dan `source_row` (baris Excel 1-based).
 
@@ -89,21 +89,20 @@ Asumsi:
 
 ## 2. Menyiapkan Database dari Kosong
 
-Prasyarat: PHP 8.3+ dengan ekstensi **`zip`** aktif (dibutuhkan PhpSpreadsheet). Cek dengan `php -m`.
+Prasyarat: PHP 8.3+ dengan ekstensi **`zip`** (untuk PhpSpreadsheet) dan **`pdo_mysql`** aktif (cek dengan `php -m`), serta server MySQL berjalan (misalnya via Laragon).
 
 ```bash
 composer install
 copy .env.example .env          # Windows; Linux/macOS: cp .env.example .env
 php artisan key:generate
-# buat file database kosong bila belum ada
-type nul > test_sneaker   # Windows
-# Linux/macOS: touch test_sneaker
+# buat database kosong di MySQL bila belum ada:
+mysql -u root -e "CREATE DATABASE IF NOT EXISTS test_sneaker CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 php artisan migrate:fresh
 ```
 
-`.env.example` memakai `DB_CONNECTION=mysql`; karena `DB_DATABASE` dibiarkan default, Laravel memakai `test_sneaker`. Untuk MySQL, ubah `DB_CONNECTION=mysql`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, lalu jalankan `php artisan migrate:fresh`.
+`.env.example` sudah memakai `DB_CONNECTION=mysql` dengan `DB_DATABASE=test_sneaker`, `DB_HOST=127.0.0.1`, `DB_PORT=3306`, dan `DB_USERNAME=root`. Sesuaikan `DB_USERNAME`/`DB_PASSWORD` di `.env` bila MySQL Anda memakai kredensial berbeda, lalu jalankan `php artisan migrate:fresh`.
 
-`php artisan migrate:fresh` membuat seluruh 12 tabel dari nol tanpa error.
+`php artisan migrate:fresh` membuat seluruh tabel (termasuk 12 tabel Toko Langkah) dari nol tanpa error.
 
 Langkah di atas cukup untuk menjalankan CLI. Bagian 2.1 hanya diperlukan bila ingin memakai halaman web.
 
@@ -422,7 +421,7 @@ Program tidak perlu diubah untuk file baru yang **struktur sheet dan kolomnya sa
 php artisan test
 ```
 
-Empat berkas tes utama (database MySQL in-memory, file Excel tidak diubah):
+Empat berkas tes utama (memakai database SQLite in-memory sesuai `phpunit.xml` agar tes berjalan cepat dan tidak menghapus isi database MySQL `test_sneaker`; file Excel tidak diubah):
 
 - `tests/Feature/ImportIdempotencyTest.php` — impor dua kali; jumlah semua tabel transaksi identik; `source_file`/`source_sheet`/`source_row` terisi; MD5 file Excel tidak berubah.
 - `tests/Feature/CekStokCommandTest.php` — perhitungan stok pada waktu tertentu beserta baris bukti; penolakan format waktu; SKU tanpa stok awal; perbandingan hitung fisik yang tidak valid (cakupan BIN + waktu) dan yang valid (SKU, cakupan, waktu sama).
