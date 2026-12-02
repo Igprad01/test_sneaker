@@ -1,4 +1,430 @@
-## CARA MENJALANKAN APP
+# Toko Langkah — Alat Rekonsiliasi Stok & Pesanan
 
-# 1. 
- 
+Program Laravel (PHP 8.3+) dengan **database relasional SQLite**. Tersedia dua antarmuka yang memakai logika yang sama: **perintah terminal (Artisan)** dan **halaman web Tailwind** di `/toko`. SQLite dipilih agar penguji bisa langsung menjalankan dari kosong tanpa server database tambahan; skema dan query tetap kompatibel dengan MySQL (cukup ubah `DB_*` di `.env`).
+
+Semua data bisnis berasal dari empat file di `data/` dan **tidak ada file Excel yang diubah**. Setiap baris yang disimpan mencatat `source_file`, `source_sheet`, dan `source_row` (baris Excel 1-based).
+
+---
+
+## 1. Arsitektur & Pilihan Desain
+
+### 1.1 Skema 12 tabel
+
+| Tabel | Isi | Sumber Excel |
+|---|---|---|
+| `import_runs` | jejak setiap eksekusi impor (waktu, jumlah baris, peringatan) | — |
+| `locations` | master lokasi | `00-referensi.xlsx` / `Lokasi` |
+| `bins` | master BIN per lokasi | `01-gudang.xlsx` / `Saldo BIN` |
+| `items` | master produk (SKU, jenis, ukuran) | `00-referensi.xlsx` / `Produk` |
+| `item_locations` | SKU pernah berada di lokasi + BIN mana | `01-gudang.xlsx` / `Saldo BIN` |
+| `orders` | header pesanan online | `02-online.xlsx` / `Pesanan Online` |
+| `order_items` | baris item pesanan | `02-online.xlsx` / `Item Online` |
+| `order_events` | kejadian proses pengemasan dan retur | `02-online.xlsx` / `Proses Online`, `Retur Online` |
+| `pos_transactions` | header struk kasir | `03-kasir.xlsx` / `Penjualan Kasir` |
+| `pos_transaction_items` | baris item struk kasir | `03-kasir.xlsx` / `Item Kasir` |
+| `stock_movements` | buku besar mutasi stok + saldo pembuka + snapshot BIN | `00-referensi.xlsx` / `Stok Awal`, `01-gudang.xlsx` / `Aktivitas`, `Saldo BIN` |
+| `physical_stock_counts` | hasil hitung fisik per baris | `01-gudang.xlsx` / `Hitung Fisik` |
+
+Relasi utama:
+
+```text
+locations 1─N bins 1─N physical_stock_counts
+locations 1─N item_locations N─1 items
+items     1─N stock_movements N─1 locations / bins
+orders    1─N order_items N─1 items
+orders    1─N order_events
+orders    1─N pos_transactions 1─N pos_transaction_items
+import_runs 1─N (stock_movements, order_events, pos_transactions, physical_stock_counts)
+```
+
+Catatan desain penting:
+
+- `Saldo BIN` dipakai tiga kali: mengisi `bins`, `item_locations`, dan satu baris `stock_movements` bertipe `saldo_bin` dengan `affects_stock = 0`. Snapshot ekspor **bukan mutasi**, jadi tidak dijumlahkan ke stok; ia disimpan sebagai bukti pembanding.
+- `Item Kasir` dan `Item Online` **tidak** dijumlahkan ulang ke stok karena efeknya sudah ada di `01-gudang.xlsx` / `Aktivitas`. Menjumlahkan keduanya akan menggandakan pengurangan.
+- Sheet `Petunjuk Data` bukan data bisnis, jadi tidak diimpor.
+
+### 1.2 Kolom waktu yang dipilih per file
+
+| File / sheet | Kolom waktu | Alasan |
+|---|---|---|
+| `00-referensi` / `Stok Awal` | `waktu` = `2026-11-01 00:00:00` | saldo pembuka; semua mutasi dihitung dari titik ini |
+| `01-gudang` / `Aktivitas` | **`waktu_kejadian`** | waktu bisnis kejadian; `waktu_masuk_laporan` hanya jejak kapan laporan masuk dan bisa telat, jadi tidak dipakai menggeser waktu stok |
+| `01-gudang` / `Saldo BIN` | `waktu_ekspor` | waktu snapshot; hanya bukti, bukan mutasi |
+| `01-gudang` / `Hitung Fisik` | `waktu_mulai` / `waktu_baris` | waktu kegiatan hitung fisik yang sebenarnya (bisa jauh di luar periode data) |
+| `02-online` / `Pesanan Online` | `waktu_pesan`, `waktu_catat`, `tanggal_bayar` | `waktu_pesan` = kejadian pesanan; `waktu_catat` = kapan status dicatat; `tanggal_bayar` hanya tanggal (tanpa jam) |
+| `02-online` / `Proses Online` | `waktu_catat`, `waktu_kemas`, `waktu_ubah`, `waktu_efek_stok` | waktu proses dibuat, waktu barang dikemas, waktu status diubah; `waktu_efek_stok` kosong di seluruh data |
+| `02-online` / `Retur Online` | `waktu_catat`, `waktu_selesai` | retur dicatat dan retur selesai |
+| `03-kasir` | `waktu_catat` | waktu struk dicatat |
+
+### 1.3 Rumus cek stok
+
+```text
+tersedia(SKU, lokasi, t) =
+    SUM(quantity) dari stock_movements
+    WHERE item = SKU
+      AND location = lokasi
+      AND affects_stock = 1
+      AND status = 'active'
+      AND event_at <= t
+```
+
+Baris `stock_awal` ikut dijumlahkan sebagai saldo pembuka. Barang keluar bernilai negatif.
+
+Asumsi:
+
+1. **Aktivitas adalah satu-satunya buku besar mutasi stok.** `Item Kasir`/`Item Online` adalah detail transaksi dan tidak dijumlahkan ulang.
+2. Hanya baris dengan `mengubah_stok = 1` dan `status = active` yang mengubah stok. Satu baris `reserved` (`ACT-0466`, `mengubah_stok = 0`) **tidak** mengurangi stok. Jadi angka ini adalah stok menurut catatan, bukan "stok dikurangi seluruh reservasi".
+3. `Saldo BIN` adalah snapshot pada `waktu_ekspor` (`2026-11-05 04:36:09`), bukan saldo berjalan.
+4. SKU+lokasi tanpa baris `Stok Awal` tidak dapat dihitung; program menyebutkan data yang kurang.
+5. Tanggal di Excel dianggap WIB. Timezone aplikasi `Asia/Jakarta`.
+6. Tidak ada data barang rusak, sehingga tidak ada pengurangan khusus untuk itu.
+
+### 1.4 Dua keputusan cek pesanan
+
+- **Picking/Packing** — `TIDAK BOLEH` bila pesanan batal/retur atau barang sudah keluar/dikemas; `BELUM BISA DIPASTIKAN` bila item/lokasi/stok awal tidak lengkap; `BOLEH` bila pesanan aktif dan stok tercatat cukup.
+- **Handover** — `TIDAK BOLEH` bila pesanan batal/retur atau sudah pernah diserahkan (status `SHIPPED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `TO_CONFIRM_RECEIVE`); `BELUM BISA DIPASTIKAN` bila tidak ada bukti bayar, belum dikemas, atau status di luar daftar yang dipahami; `BOLEH` hanya bila pembayaran tercatat, barang sudah dikemas, dan belum diserahkan.
+
+---
+
+## 2. Menyiapkan Database dari Kosong
+
+Prasyarat: PHP 8.3+ dengan ekstensi **`zip`** aktif (dibutuhkan PhpSpreadsheet). Cek dengan `php -m`.
+
+```bash
+composer install
+npm install
+npm run build
+copy .env.example .env          # Windows; Linux/macOS: cp .env.example .env
+php artisan key:generate
+# buat file database kosong bila belum ada
+type nul > database\database.sqlite   # Windows
+php artisan migrate:fresh
+```
+
+`.env.example` sudah memakai `DB_CONNECTION=sqlite` dan `DB_DATABASE` default `database/database.sqlite`. Untuk MySQL, ubah `DB_CONNECTION=mysql`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, lalu jalankan `php artisan migrate:fresh`.
+
+`php artisan migrate:fresh` membuat seluruh 12 tabel dari nol tanpa error.
+
+### 2.1 Antarmuka Web
+
+```bash
+php artisan serve
+```
+
+Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman ini publik, tidak perlu login, dan memakai service yang sama dengan perintah terminal sehingga hasilnya identik.
+
+| Halaman | Fungsi |
+|---|---|
+| `/toko` | ringkasan jumlah data, status impor terakhir, tombol **Impor dari data/**, form cek stok, form cek pesanan |
+| `/toko/stok?sku=...&lokasi=...&waktu=...` | angka unit, asumsi, rincian ledger, dan perbandingan hitung fisik |
+| `/toko/pesanan?nomor=...` | identitas, item, kejadian kronologis, dua keputusan, batal/retur, catatan data |
+
+Tombol impor menjalankan impor yang sama secara idempoten; ringkasan baris baru/duplikat dan peringatan ditampilkan di halaman. Untuk pengembangan, `npm run dev` bisa dipakai sebagai pengganti `npm run build`.
+
+---
+
+## 3. Impor Data Excel
+
+```bash
+php artisan toko:import
+# atau folder lain:
+php artisan toko:import --dir=data
+```
+
+Empat file yang wajib ada di folder target: `00-referensi.xlsx`, `01-gudang.xlsx`, `02-online.xlsx`, `03-kasir.xlsx`. Impor juga bisa dijalankan dari tombol **Impor dari data/** di halaman `/toko`.
+
+Contoh keluaran (ringkas):
+
+```text
+Import Toko Langkah selesai.
+Folder: C:\laragon\www\test_sneaker\data
+
++-------------------+-----------------+-------+
+| File              | Sheet           | Baris |
++-------------------+-----------------+-------+
+| 00-referensi.xlsx | Produk          | 46    |
+| 00-referensi.xlsx | Lokasi          | 2     |
+| 00-referensi.xlsx | Stok Awal       | 56    |
+| 01-gudang.xlsx    | Saldo BIN       | 880   |
+| 01-gudang.xlsx    | Aktivitas       | 560   |
+| 01-gudang.xlsx    | Hitung Fisik    | 10    |
+| 02-online.xlsx    | Pesanan Online  | 57    |
+| 02-online.xlsx    | Item Online     | 58    |
+| 02-online.xlsx    | Proses Online   | 57    |
+| 02-online.xlsx    | Retur Online    | 1     |
+| 03-kasir.xlsx     | Penjualan Kasir | 86    |
+| 03-kasir.xlsx     | Item Kasir      | 120   |
++-------------------+-----------------+-------+
+
+Baris baru disimpan : 3190
+Baris duplikat dilewati : 0
+
+Peringatan:
+ - 03-kasir.xlsx / Item Kasir baris 45: BIN tidak ditemukan pada lokasi struk (BIN-0014)
+```
+
+Jumlah baris per tabel setelah impor: `locations` 2, `bins` 377, `items` 46, `item_locations` 880, `orders` 57, `order_items` 58, `order_events` 58, `pos_transactions` 86, `pos_transaction_items` 120, `stock_movements` 1.496, `physical_stock_counts` 10 (total 3.190 baris bisnis).
+
+### 3.1 Idempotensi
+
+Jalankan perintah yang sama dua kali:
+
+```bash
+php artisan toko:import
+php artisan toko:import
+```
+
+Impor kedua menghasilkan `Baris baru disimpan : 0` dan `Baris duplikat dilewati : 3190`. Jumlah baris seluruh tabel transaksi tidak berubah.
+
+Mekanismenya:
+
+- Setiap baris punya `natural_key` unik yang berasal dari kunci bisnis sumber, misalnya `aktivitas:ACT-0019`, `pesanan:ORD-0057`, `order-item:OL-0058`, `proses:FUL-0057`, `retur:RET-0001`, `struk:POS-0060`, `struk-item:SL-0086`, `hitung:CL-0003`, `stok-awal:SKU-0045:CABANG-PUSAT`, `saldo-bin:BAL-0032`, `produk:SKU-0045`.
+- Setiap baris juga punya `row_fingerprint` = SHA-256 dari `source_file | source_sheet | natural_key | source_row` sebagai jejak audit.
+- Penyimpanan memakai `insertOrIgnore` di dalam satu `DB::transaction()`. Karena `natural_key` unik, file yang sama (bahkan yang namanya berubah) tidak menambah transaksi baru.
+
+---
+
+## 4. Cek Stok
+
+```bash
+php artisan toko:cek-stok {SKU} {LOKASI} "YYYY-MM-DD HH:MM:SS"
+```
+
+Contoh pertanyaan pelanggan "sepatu ukuran 42 di cabang masih ada?" — `SKU-0045` adalah satu-satunya produk berukuran 42 (`00-referensi.xlsx` / `Produk` / baris 46):
+
+```bash
+php artisan toko:cek-stok "SKU-0045" "CABANG-PUSAT" "2026-11-01 12:00:00"
+```
+
+Keluaran (ringkas):
+
+```text
+Cek Stok Toko Langkah
+SKU : SKU-0045 (Sepatu, ukuran 42)
+Lokasi : CABANG-PUSAT (Cabang Pusat)
+Waktu cek : 2026-11-01 12:00:00 WIB
+
+HASIL: 34 unit dapat dijual menurut catatan sampai 2026-11-01 12:00:00 WIB.
+
+Rincian ledger (2 baris, kronologis):
++---------------------+-------------+-------+---------------------------------+--------+-------------------+-----------+-------+
+| Waktu (WIB)         | Tipe        | Delta | Ref                             | Status | File              | Sheet     | Baris |
++---------------------+-------------+-------+---------------------------------+--------+-------------------+-----------+-------+
+| 2026-11-01 00:00:00 | stock_awal  | +35   | stok-awal:SKU-0045:CABANG-PUSAT | active | 00-referensi.xlsx | Stok Awal | 55    |
+| 2026-11-01 11:05:19 | sales_final | -1    | ACT-0019                        | active | 01-gudang.xlsx    | Aktivitas | 22    |
++---------------------+-------------+-------+---------------------------------+--------+-------------------+-----------+-------+
+```
+
+Pemeriksaan yang sama memakai waktu setelah seluruh data (`"2026-11-06 00:00:00"`) menghasilkan **32 unit**, sesuai penjumlahan kolom `jumlah_saat_ekspor` Saldo BIN untuk SKU-0045 di CABANG-PUSAT.
+
+Validasi desain: untuk seluruh 56 kombinasi SKU+lokasi, `Stok Awal + SUM(Aktivitas yang mengubah stok)` sama persis dengan `SUM(Saldo BIN)`. Ini menguatkan bahwa Aktivitas adalah buku besar yang tepat.
+
+### 4.1 Jika angka tidak dapat dihitung
+
+```bash
+php artisan toko:cek-stok "SKU-0001" "GUDANG-ONLINE" "2026-11-03 12:00:00"
+```
+
+```text
+ANGKA TIDAK DAPAT DIHITUNG.
+Alasan: stok awal untuk SKU ini di lokasi ini tidak tercatat pada waktu yang diminta.
+Data yang kurang: baris 00-referensi.xlsx / sheet "Stok Awal" dengan kombinasi SKU+lokasi tersebut, atau stok awal yang lebih awal dari waktu cek.
+Stok awal paling awal yang ada untuk kombinasi ini: tidak ada sama sekali
+```
+
+Format waktu yang salah (tanpa detik) ditolak dengan pesan yang menyebut format wajib.
+
+### 4.2 Perbandingan hitung fisik
+
+Program menampilkan **semua** baris `Hitung Fisik` untuk SKU+lokasi itu, lalu memeriksa tiga syarat sebelum mengurangi:
+
+1. **Barang** sama (sudah pasti karena difilter per SKU).
+2. **Cakupan** harus sama. Hitung fisik di data ini hanya untuk `BIN-0043`, sedangkan angka program mencakup seluruh lokasi, dan tidak ada rincian mutasi per BIN → tidak boleh dikurangkan.
+3. **Waktu** harus sebanding. Hitung fisik tanggal `2026-06-15`, sedangkan stok awal baru tercatat `2026-11-01` → program tidak punya data sebelum itu.
+
+Contoh:
+
+```bash
+php artisan toko:cek-stok "SKU-0017" "CABANG-PUSAT" "2026-11-03 12:00:00"
+```
+
+```text
+ - CL-0003: TIDAK DAPAT DIBANDINGKAN
+   alasan: cakupan berbeda: hitung fisik hanya untuk satu BIN (BIN-0043), sedangkan angka program mencakup seluruh lokasi (tidak ada rincian mutasi per BIN)
+   alasan: waktu hitung fisik (2026-06-15 02:11:50) lebih awal dari stok awal tercatat (2026-11-01 00:00:00); program tidak punya data sebelum itu
+```
+
+Bila ketiga syarat terpenuhi (SKU sama, hitung fisik untuk seluruh lokasi, waktu hitung tidak melewati waktu cek, dan tidak lebih awal dari stok awal), program menampilkan `DAPAT DIBANDINGKAN` beserta `jumlah_dihitung − jumlah program`. Contoh dibuktikan di `tests/Feature/CekStokCommandTest.php` (baris uji `CL-TEST`). Jika ada mutasi antara waktu hitung dan waktu cek, program memberi catatan tambahan.
+
+---
+
+## 5. Cek Pesanan
+
+```bash
+php artisan toko:cek-pesanan {NOMOR_PESANAN}
+```
+
+Keluaran memuat: identitas pesanan, item + asal baris, seluruh kejadian kronologis (waktu, file, sheet, baris), dua keputusan terpisah, dan bagian pembatalan/retur bila ada.
+
+### 5.1 Contoh: pelanggan mengaku sudah bayar dan mau ambil (ORD-0057)
+
+```bash
+php artisan toko:cek-pesanan "ORD-0057"
+```
+
+```text
+Nomor pesanan : ORD-0057
+Lokasi : GUDANG-ONLINE (Gudang Online)
+Status pesanan: AWAITING_COLLECTION
+Status internal: DONE ONLINE
+Tanggal bayar : TIDAK ADA di file (kolom tanggal_bayar kosong)
+
+Item: OL-0058 | SKU-0045 | Sepatu | 42 | 1 | 02-online.xlsx / Item Online / 59
+
+Kejadian:
+| 2026-11-04 14:56:12 | Pesanan dibuat          | ... tanggal_bayar=kosong | 02-online.xlsx | Pesanan Online | 58 |
+| 2026-11-04 16:04:52 | Proses online FUL-0057  | status=DONE ONLINE       | 02-online.xlsx | Proses Online  | 58 |
+| 2026-11-04 16:28:07 | Barang dikemas          | waktu_kemas FUL-0057     | 02-online.xlsx | Proses Online  | 58 |
+| 2026-11-04 16:28:07 | Mutasi stok sales_final | -1 (ACT-0477)            | 01-gudang.xlsx | Aktivitas      | 502|
+
+KEPUTUSAN 1 - Pengambilan & Pengemasan Barang (Picking/Packing)
+ TIDAK BOLEH
+ - Barang sudah tercatat dikemas...
+
+KEPUTUSAN 2 - Penyerahan Barang ke Pelanggan atau Kurir (Handover)
+ BELUM BISA DIPASTIKAN
+ - Tidak ada bukti pembayaran: kolom tanggal_bayar kosong...
+ - Klaim pelanggan "sudah membayar" bukan bukti transaksi...
+ - Status di luar daftar yang dipahami program: status_internal=DONE ONLINE...
+```
+
+### 5.2 Contoh: pesanan batal tetapi tercatat dikemas (ORD-0006)
+
+```bash
+php artisan toko:cek-pesanan "ORD-0006"
+```
+
+```text
+KEPUTUSAN 1 ... TIDAK BOLEH
+KEPUTUSAN 2 ... TIDAK BOLEH
+
+Pembatalan / Retur:
+ Status proses barang yang didukung data:
+ - FUL-0005 / item OL-0006: status=INSTOCK, waktu_catat=2026-11-01 11:04:36, waktu_kemas=2026-11-01 11:08:56
+ - Tidak ada mutasi stok (01-gudang / Aktivitas) yang tertaut ke pesanan ini: tidak ada bukti stok keluar.
+ - Tidak ada baris bukti fisik barang kembali ke gudang pada keempat file.
+ Status pembayaran / refund yang didukung data:
+ - Tidak ada bukti pembayaran diterima: tanggal_bayar kosong.
+ - RET-0001: jenis=REFUND, status=completed, hasil_proses=CANCEL, selesai=2026-11-01 17:14:21
+```
+
+### 5.3 Pesanan yang sudah diserahkan
+
+`ORD-0005` (status `DELIVERED`) → Handover `TIDAK BOLEH` dengan alasan mencegah penyerahan ganda. Program juga menandai bila ada proses berstatus selesai tetapi tidak punya mutasi stok tertaut.
+
+---
+
+## 6. Dua Kasus Anomali yang Bisa Membuat Staf Salah Bertindak
+
+### Kasus 1 — Hitung fisik lama dan hanya satu BIN dibandingkan dengan stok lokasi
+
+- **SKU terkait:** `SKU-0017` (ukuran 37), lokasi `CABANG-PUSAT`.
+- **Bukti:**
+  - `01-gudang.xlsx` / sheet `Hitung Fisik` / **baris 4** → `CL-0003 | CNT-0001 | SKU-0017 | CABANG-PUSAT | BIN-0043 | closed | 2026-06-15 02:11:50 | 2026-06-15 02:11:50 | sistem 9 | dihitung 0 | selisih -9`.
+  - Satu kelompok dengan baris 2–11 (semua `CNT-0001`, `BIN-0043`, tanggal `2026-06-15`).
+  - `00-referensi.xlsx` / `Stok Awal` / **baris 18** → saldo awal `SKU-0017` di `CABANG-PUSAT` = **0** pada `2026-11-01 00:00:00`.
+  - `01-gudang.xlsx` / `Saldo BIN` → snapshot `2026-11-05 04:36:09`.
+- **Apa yang terlihat:** hitung fisik menunjukkan sistem 9 tetapi fisik 0 (selisih −9, "barang hilang"). Staf bisa langsung menyimpulkan ada kehilangan atau memberi tahu pelanggan bahwa stok habis.
+- **Akibat jika langsung bertindak:** staf mencatat selisih/kerugian yang tidak nyata, atau menolak penjualan; padahal data itu berasal dari Juni 2026 — 4,5 bulan sebelum periode data dimulai dan sebelum stok awal disusun.
+- **Pemeriksaan lebih dulu:** pastikan tanggal kegiatan hitung (`2026-06-15`) dan cakupannya (hanya `BIN-0043`, bukan seluruh cabang); cocokkan dengan `Saldo BIN` per BIN pada waktu ekspor; lakukan hitung ulang untuk seluruh lokasi pada waktu sekarang. Program menolak mengurangkan angka ini dan menuliskan kedua alasannya.
+
+### Kasus 2 — Pesanan "selesai" dan sudah dikemas, tetapi tidak ada bukti pembayaran (ORD-0057)
+
+- **Transaksi terkait:** `ORD-0057` (`SKU-0045`, ukuran 42, `GUDANG-ONLINE`).
+- **Bukti:**
+  - `02-online.xlsx` / `Pesanan Online` / **baris 58** → `ORD-0057 | GUDANG-ONLINE | AWAITING_COLLECTION | DONE ONLINE | waktu_pesan 2026-11-04 14:56:12 | tanggal_bayar KOSONG | waktu_catat 2026-11-04 15:00:24`.
+  - `02-online.xlsx` / `Item Online` / **baris 59** → `OL-0058 | ORD-0057 | SKU-0045 | 1 | 0`.
+  - `02-online.xlsx` / `Proses Online` / **baris 58** → `FUL-0057 | OL-0058 | SKU-0045 | 1 | DONE ONLINE | waktu_catat 2026-11-04 16:04:52 | waktu_kemas 2026-11-04 16:28:07`.
+  - `01-gudang.xlsx` / `Aktivitas` / **baris 502** → `ACT-0477 | 2026-11-04 16:28:07 | sales_final | -1 | active | id_asal FUL-0057`.
+- **Apa yang terlihat:** status mengandung kata `DONE`, barang sudah dikemas, dan stok sudah dikurangi. Pelanggan mengaku sudah membayar dan ingin mengambil barang. Semua terlihat "siap serah".
+- **Akibat jika langsung bertindak:** barang diserahkan tanpa bukti pembayaran yang tercatat → potensi kerugian; status `DONE ONLINE` juga bukan status yang dikenal program sehingga artinya belum pasti.
+- **Pemeriksaan lebih dulu:** cek mutasi/riwayat pembayaran (tanggal, nominal, rekening) di sistem online; konfirmasi arti `DONE ONLINE`; pastikan barang belum pernah diserahkan. Program menjawab Handover `BELUM BISA DIPASTIKAN` dengan alasan di atas.
+
+### 6.1 Anomali tambahan yang ditemukan (bukan dua kasus utama)
+
+| Temuan | Bukti | Implikasi |
+|---|---|---|
+| Pesanan batal tetapi barang tercatat dikemas | `02-online.xlsx` / `Pesanan Online` / baris 7 (`ORD-0006`, `CANCELLED`, dicatat 11:03:21) dan `Proses Online` / baris 6 (`FUL-0005`, `waktu_kemas 11:08:56`); `Retur Online` / baris 2 (`RET-0001`, REFUND, `completed`, CANCEL) | staf bisa mengemas/menyerahkan pesanan yang sudah batal |
+| Kasir mencatat pembatalan dengan jumlah negatif | `03-kasir.xlsx` / `Penjualan Kasir` / baris 15 (`POS-0060`, `CANCEL`) dan `Item Kasir` / baris 19 (`SL-0086`, `SKU-0019`, jumlah **-1**, BIN kosong) | penjumlahan naif kolom jumlah kasir bisa mengurangi stok dua kali |
+| Proses selesai tanpa mutasi stok | `02-online.xlsx` / `Proses Online` baris 7 (`FUL-0006`) dan 8 lainnya: `FUL-0001, 0002, 0006, 0017, 0018, 0019, 0038, 0044` berstatus `DONE` tetapi tidak punya baris Aktivitas | stok bisa tampak lebih banyak daripada fisik |
+| BIN di struk bukan milik lokasi struk | `03-kasir.xlsx` / `Item Kasir` / baris 45 (`SL-0043`, `BIN-0014`) dengan `Penjualan Kasir` / baris 36 (`POS-0034`, `GUDANG-ONLINE`), sedangkan `BIN-0014` hanya ada di `CABANG-PUSAT` (`Saldo BIN` / baris 100, `BAL-0815`) | asal BIN tidak dapat dipercaya; jangan pakai BIN kasir untuk perbandingan per BIN |
+| Snapshot BIN negatif | `01-gudang.xlsx` / `Saldo BIN` / baris 17 (`BAL-0032`, `SKU-0016`, `CABANG-PUSAT`, `BIN-0001`, **-1**) | snapshot menunjukkan anomali yang perlu dihitung ulang |
+| Reservasi tidak mengurangi stok | `01-gudang.xlsx` / `Aktivitas` / baris 481 (`ACT-0466`, `reserved`, jumlah 1, **`mengubah_stok = 0`**) | stok tersedia menurut catatan tidak memperhitungkan reservasi; jangan pakai sebagai "available to promise" tanpa aturan tambahan |
+
+---
+
+## 7. Besok Pagi: Memasukkan File Excel Baru
+
+Program tidak perlu diubah untuk file baru yang **struktur sheet dan kolomnya sama**. Langkah operasional:
+
+1. **Simpan salinan file asli** (jangan menimpa arsip lama) dan letakkan di `data/`.
+   - Nama file harus tetap salah satu dari empat nama yang dikenali: `00-referensi.xlsx`, `01-gudang.xlsx`, `02-online.xlsx`, `03-kasir.xlsx`. Jika file baru bernama lain (mis. `gudang-2026-11-06.xlsx`), ganti nama menjadi nama yang sesuai, atau tambahkan nama itu ke konstanta `TokoLangkahImporter::FILES` bila ingin mendukung banyak file sekaligus.
+2. Jalankan `php artisan toko:import --dir=data`.
+3. Baca ringkasan: jumlah baris baru, baris duplikat, dan peringatan (mis. BIN tidak dikenal). Periksa `import_runs` untuk jejak setiap eksekusi:
+
+   ```bash
+   php artisan tinker --execute="dump(DB::table('import_runs')->latest('id')->first());"
+   ```
+4. Jalankan ulang cek stok/pesanan yang relevan. Perhitungan selalu dibangun dari ledger, jadi hasil otomatis memakai data terbaru.
+
+**Mengenali transaksi yang sudah pernah diimpor.** Setiap baris bisnis punya `natural_key` unik (mis. `aktivitas:ACT-0019`, `pesanan:ORD-0057`, `struk:POS-0060`) dan `row_fingerprint` SHA-256. Impor memakai `insertOrIgnore`, sehingga:
+
+- File yang sama dikirim ulang → 0 baris baru.
+- File yang sama dengan nama file berbeda → tetap 0 baris baru karena `natural_key` sama.
+- Satu transaksi yang muncul di dua file (mis. `FUL-0057` di Proses Online dan Aktivitas) tetap tersimpan sebagai dua fakta berbeda dengan kunci berbeda; efek stok hanya dihitung dari Aktivitas.
+
+**Transaksi lama yang baru dikirim (late-arriving).** Baris dengan `natural_key` baru akan masuk sebagai baris baru; baris lama tidak diubah. Karena cek stok menghitung ulang dari ledger pada waktu yang diminta, hasil cek historis otomatis berubah dan menjadi lebih lengkap. Dampaknya:
+
+- Cek stok setelah tanggal kejadian akan memasukkan transaksi telat tersebut.
+- Selisih hitung fisik bisa berubah; jalankan ulang `toko:cek-stok` untuk tanggal hitung fisik dan catat mutasi telat sebagai penjelas selisih.
+- `waktu_masuk_laporan` tetap disimpan sebagai jejak kapan data diterima, tanpa menggeser `waktu_kejadian`.
+- Jika satu transaksi yang sudah ada ternyata **dikoreksi** (bukan transaksi baru), program tidak menimpanya; koreksi harus dikirim sebagai baris baru dengan `id` berbeda atau ditangani manual. Ini batasan yang disengaja agar data sumber tidak tertimpa diam-diam.
+
+---
+
+## 8. Asumsi & Hal yang Belum Bisa Dipastikan
+
+1. **Tidak ada buku pembayaran.** `tanggal_bayar` hanya berisi tanggal (tanpa jam) dan kosong pada 44 dari 57 pesanan. Klaim pelanggan tidak bisa diverifikasi dari file.
+2. **Tidak ada nominal/bukti refund.** `Retur Online` hanya mencatat `jenis`, `status`, `hasil_proses`, dan waktu.
+3. **Tidak ada bukti serah terima/kurir.** Status pesanan adalah satu-satunya penanda barang keluar.
+4. **Status tidak terdokumentasi.** `DONE ONLINE` (status internal dan status proses) tidak ada padanannya di daftar status lain; program menandainya sebagai tidak dikenal.
+5. **Kasir tidak menyebut nomor pesanan.** `POS-0060` tidak bisa dipastikan terkait `ORD-0006` hanya dari data, meskipun waktunya berdekatan.
+6. **`waktu_efek_stok` kosong di seluruh 57 baris Proses Online**, sehingga waktu efek stok harus disimpulkan dari Aktivitas.
+7. **Delapan proses `DONE` tanpa mutasi stok** (FUL-0001, 0002, 0006, 0017, 0018, 0019, 0038, 0044) membuat stok menurut catatan berpotensi lebih tinggi dari fisik.
+8. **Saldo BIN adalah satu snapshot** pada `2026-11-05 04:36:09`, bukan saldo berjalan; ia tidak bisa dipakai untuk cek stok pada waktu lain.
+9. **Hitung Fisik di luar periode data** (`2026-06-15`) dan hanya mencakup `BIN-0043`; tidak ada hasil hitung fisik yang bisa dibandingkan langsung dengan angka seluruh lokasi.
+10. **Reservasi tidak mengurangi stok** karena sumber menandai `mengubah_stok = 0`.
+11. **Ukuran produk** mayoritas `-` (40 dari 46 SKU); hanya `SKU-0045` berukuran `42`.
+12. **Impor mengasumsikan struktur kolom tetap.** Perubahan nama/urutan kolom pada file baru akan menghasilkan peringatan atau baris terlewat, bukan pemetaan otomatis.
+
+---
+
+## 9. Menjalankan Tes Otomatis
+
+```bash
+php artisan test
+```
+
+Empat berkas tes utama (database SQLite in-memory, file Excel tidak diubah):
+
+- `tests/Feature/ImportIdempotencyTest.php` — impor dua kali; jumlah semua tabel transaksi identik; `source_file`/`source_sheet`/`source_row` terisi; MD5 file Excel tidak berubah.
+- `tests/Feature/CekStokCommandTest.php` — perhitungan stok pada waktu tertentu beserta baris bukti; penolakan format waktu; SKU tanpa stok awal; perbandingan hitung fisik yang tidak valid (cakupan BIN + waktu) dan yang valid (SKU, cakupan, waktu sama).
+- `tests/Feature/CekPesananCommandTest.php` — dua keputusan terpisah; kasus tanpa bukti bayar (`ORD-0057`), kasus batal+retur yang masih tercatat dikemas (`ORD-0006`), kasus sudah diserahkan (`ORD-0005`), dan nomor pesanan tidak dikenal.
+- `tests/Feature/TokoUiTest.php` — halaman `/toko` tampil, hasil 34 unit + bukti `ACT-0019`, penolakan waktu tidak valid, dua keputusan untuk `ORD-0057`, dan tombol impor mengisi database.
+
+Seluruh suite (termasuk tes bawaan proyek) lulus: **53 tes, 182 assertion**. Pemeriksaan gaya dan tipe juga bersih:
+
+```bash
+vendor/bin/pint --test
+vendor/bin/phpstan analyse
+```
