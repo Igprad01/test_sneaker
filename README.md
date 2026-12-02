@@ -1,7 +1,5 @@
 # Toko Langkah — Alat Rekonsiliasi Stok & Pesanan
 
-Program Laravel (PHP 8.3+) dengan **database relasional MySQL**. Antarmuka utama yang memenuhi tugas adalah **perintah terminal (Artisan)**; sebagai tambahan, tersedia halaman web Tailwind di `/toko` yang memakai logika yang sama. Skema dan query juga tetap kompatibel dengan SQLite/MariaDB (cukup ubah `DB_*` di `.env`).
-
 Semua data bisnis berasal dari empat file di `data/` dan **tidak ada file Excel yang diubah**. Setiap baris yang disimpan mencatat `source_file`, `source_sheet`, dan `source_row` (baris Excel 1-based).
 
 ---
