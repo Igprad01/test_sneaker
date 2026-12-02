@@ -13,8 +13,15 @@ class OrderChecker
     private const CANCELLED = ['CANCELLED', 'CANCEL', 'RETURNED', 'REFUNDED'];
 
     private const KNOWN_ORDER_STATUS = [
-        'TO_CONFIRM_RECEIVE', 'SHIPPED', 'IN_TRANSIT', 'DELIVERED',
-        'CANCELLED', 'COMPLETED', 'AWAITING_COLLECTION', 'PENDING', 'PROCESSING',
+        'TO_CONFIRM_RECEIVE',
+        'SHIPPED',
+        'IN_TRANSIT',
+        'DELIVERED',
+        'CANCELLED',
+        'COMPLETED',
+        'AWAITING_COLLECTION',
+        'PENDING',
+        'PROCESSING',
     ];
 
     private const KNOWN_INTERNAL_STATUS = ['DONE', 'CANCEL'];
@@ -27,7 +34,7 @@ class OrderChecker
         if ($order === null) {
             $result->status = 'not_found';
             $result->availableOrders = array_values(array_map(
-                fn ($value): string => (string) $value,
+                fn($value): string => (string) $value,
                 DB::table('orders')->orderBy('order_no')->pluck('order_no')->all(),
             ));
 
@@ -71,9 +78,9 @@ class OrderChecker
 
         $result->cancelled = in_array($order->status_pesanan, self::CANCELLED, true)
             || in_array($order->status_internal, self::CANCELLED, true)
-            || $result->returns->contains(fn ($r) => in_array(strtoupper((string) $r->outcome), ['CANCEL', 'RETURN', 'REFUND'], true));
+            || $result->returns->contains(fn($r) => in_array(strtoupper((string) $r->outcome), ['CANCEL', 'RETURN', 'REFUND'], true));
         $result->handedOver = in_array($order->status_pesanan, self::HANDED_OVER, true);
-        $result->packed = $result->proses->contains(fn ($p) => $p->packed_at !== null);
+        $result->packed = $result->proses->contains(fn($p) => $p->packed_at !== null);
         $result->paid = $order->paid_on !== null;
         $result->unknownStatus = ! in_array($order->status_pesanan, self::KNOWN_ORDER_STATUS, true)
             || ! in_array($order->status_internal, self::KNOWN_INTERNAL_STATUS, true);
@@ -101,7 +108,7 @@ class OrderChecker
         $events[] = [
             $order->ordered_at,
             'Pesanan dibuat',
-            "status_pesanan={$order->status_pesanan}; status_internal={$order->status_internal}; tanggal_bayar=".($order->paid_on ?? 'kosong'),
+            "status_pesanan={$order->status_pesanan}; status_internal={$order->status_internal}; tanggal_bayar=" . ($order->paid_on ?? 'kosong'),
             $order->source_file,
             $order->source_sheet,
             $order->source_row,
@@ -178,7 +185,7 @@ class OrderChecker
                 $events[] = [
                     $r->event_at,
                     "Retur {$r->event_ref}",
-                    'status='.($r->status ?? '-').'; hasil_proses='.($r->outcome ?? '-'),
+                    'status=' . ($r->status ?? '-') . '; hasil_proses=' . ($r->outcome ?? '-'),
                     $r->source_file,
                     $r->source_sheet,
                     $r->source_row,
@@ -188,7 +195,7 @@ class OrderChecker
                 $events[] = [
                     $r->finished_at,
                     'Retur selesai',
-                    "{$r->event_ref}; hasil_proses=".($r->outcome ?? '-'),
+                    "{$r->event_ref}; hasil_proses=" . ($r->outcome ?? '-'),
                     $r->source_file,
                     $r->source_sheet,
                     $r->source_row,
@@ -205,8 +212,8 @@ class OrderChecker
             if ($m->event_at !== null) {
                 $events[] = [
                     $m->event_at,
-                    'Mutasi stok '.$m->movement_type,
-                    ($m->quantity > 0 ? '+' : '').$m->quantity." ({$m->source_ref}); status={$m->status}; masuk_laporan={$m->recorded_at}",
+                    'Mutasi stok ' . $m->movement_type,
+                    ($m->quantity > 0 ? '+' : '') . $m->quantity . " ({$m->source_ref}); status={$m->status}; masuk_laporan={$m->recorded_at}",
                     $m->source_file,
                     $m->source_sheet,
                     $m->source_row,
@@ -214,7 +221,7 @@ class OrderChecker
             }
         }
 
-        usort($events, fn (array $a, array $b): int => strcmp((string) $a[0], (string) $b[0]));
+        usort($events, fn(array $a, array $b): int => strcmp((string) $a[0], (string) $b[0]));
 
         return $events;
     }
@@ -297,7 +304,7 @@ class OrderChecker
 
         return ['BOLEH', [
             "Pesanan aktif (status {$order->status_pesanan}) dan tidak ada pembatalan/retur yang membatalkan.",
-            'Seluruh item punya stok tercatat yang cukup di '.$location->code.' per '.$at->format('Y-m-d H:i:s').' WIB.',
+            'Seluruh item punya stok tercatat yang cukup di ' . $location->code . ' per ' . $at->format('Y-m-d H:i:s') . ' WIB.',
         ]];
     }
 
@@ -343,7 +350,7 @@ class OrderChecker
             if (! in_array($order->status_internal, self::KNOWN_INTERNAL_STATUS, true)) {
                 $unknowns[] = "status_internal={$order->status_internal}";
             }
-            $reasons[] = 'Status di luar daftar yang dipahami program: '.implode(', ', $unknowns).'. Perlu dicek ke sistem online.';
+            $reasons[] = 'Status di luar daftar yang dipahami program: ' . implode(', ', $unknowns) . '. Perlu dicek ke sistem online.';
         }
 
         if ($reasons !== []) {
@@ -351,7 +358,7 @@ class OrderChecker
         }
 
         return ['BOLEH', [
-            'Pembayaran tercatat (tanggal_bayar '.$order->paid_on.').',
+            'Pembayaran tercatat (tanggal_bayar ' . $order->paid_on . ').',
             'Barang tercatat sudah dikemas.',
             'Pesanan tidak dibatalkan/retur dan belum pernah diserahkan menurut status.',
         ]];
@@ -376,7 +383,7 @@ class OrderChecker
         }
 
         foreach ($proses as $p) {
-            $prosesLines[] = "{$p->event_ref} / item {$p->item_ref}: status={$p->status}, waktu_catat={$p->event_at}, waktu_kemas=".($p->packed_at ?? 'kosong');
+            $prosesLines[] = "{$p->event_ref} / item {$p->item_ref}: status={$p->status}, waktu_catat={$p->event_at}, waktu_kemas=" . ($p->packed_at ?? 'kosong');
         }
 
         if ($movements->isEmpty()) {
@@ -384,7 +391,7 @@ class OrderChecker
         }
 
         foreach ($movements as $m) {
-            $prosesLines[] = "Mutasi {$m->source_ref} ({$m->sku}) {$m->movement_type} qty ".($m->quantity > 0 ? '+' : '')."{$m->quantity} pada {$m->event_at}; masuk laporan {$m->recorded_at}.";
+            $prosesLines[] = "Mutasi {$m->source_ref} ({$m->sku}) {$m->movement_type} qty " . ($m->quantity > 0 ? '+' : '') . "{$m->quantity} pada {$m->event_at}; masuk laporan {$m->recorded_at}.";
         }
 
         $prosesLines[] = 'Tidak ada baris bukti fisik barang kembali ke gudang pada keempat file.';
@@ -399,7 +406,7 @@ class OrderChecker
         }
 
         foreach ($returns as $r) {
-            $paymentLines[] = "{$r->event_ref}: jenis=".($r->category ?? '-').", status={$r->status}, hasil_proses={$r->outcome}, dicatat={$r->event_at}, selesai=".($r->finished_at ?? 'kosong');
+            $paymentLines[] = "{$r->event_ref}: jenis=" . ($r->category ?? '-') . ", status={$r->status}, hasil_proses={$r->outcome}, dicatat={$r->event_at}, selesai=" . ($r->finished_at ?? 'kosong');
         }
 
         return [
@@ -428,7 +435,7 @@ class OrderChecker
     ): array {
         $notes = [];
 
-        $doneProses = $proses->filter(fn ($p) => in_array((string) $p->status, ['DONE', 'DONE ONLINE', 'PACKED'], true));
+        $doneProses = $proses->filter(fn($p) => in_array((string) $p->status, ['DONE', 'DONE ONLINE', 'PACKED'], true));
         $withoutStock = $doneProses->filter(function ($p) use ($movements) {
             foreach ($movements as $m) {
                 if (str_contains((string) $m->notes, (string) $p->event_ref)) {
@@ -439,13 +446,13 @@ class OrderChecker
             return true;
         });
         if ($withoutStock->isNotEmpty()) {
-            $notes[] = 'Proses '.implode(', ', $withoutStock->pluck('event_ref')->all()).' berstatus selesai, tetapi TIDAK ada baris mutasi stok tertaut di 01-gudang / Aktivitas. Stok bisa belum berkurang atau file mutasinya belum dikirim.';
+            $notes[] = 'Proses ' . implode(', ', $withoutStock->pluck('event_ref')->all()) . ' berstatus selesai, tetapi TIDAK ada baris mutasi stok tertaut di 01-gudang / Aktivitas. Stok bisa belum berkurang atau file mutasinya belum dikirim.';
         }
 
         $knownProses = ['DONE', 'INSTOCK', 'DONE ONLINE'];
-        $oddProses = $proses->reject(fn ($p) => in_array((string) $p->status, $knownProses, true));
+        $oddProses = $proses->reject(fn($p) => in_array((string) $p->status, $knownProses, true));
         if ($oddProses->isNotEmpty()) {
-            $notes[] = 'Status Proses Online di luar DONE/INSTOCK: '.$oddProses->map(fn ($p) => "{$p->event_ref}={$p->status}")->implode(', ').'.';
+            $notes[] = 'Status Proses Online di luar DONE/INSTOCK: ' . $oddProses->map(fn($p) => "{$p->event_ref}={$p->status}")->implode(', ') . '.';
         }
 
         $returned = $items->where('returned_qty', '>', 0);
