@@ -8,20 +8,20 @@ Semua data bisnis berasal dari empat file di `data/` dan **tidak ada file Excel 
 
 ### 1.1 Skema 12 tabel
 
-| Tabel | Isi | Sumber Excel |
-|---|---|---|
-| `import_runs` | jejak setiap eksekusi impor (waktu, jumlah baris, peringatan) | — |
-| `locations` | master lokasi | `00-referensi.xlsx` / `Lokasi` |
-| `bins` | master BIN per lokasi | `01-gudang.xlsx` / `Saldo BIN` |
-| `items` | master produk (SKU, jenis, ukuran) | `00-referensi.xlsx` / `Produk` |
-| `item_locations` | SKU pernah berada di lokasi + BIN mana | `01-gudang.xlsx` / `Saldo BIN` |
-| `orders` | header pesanan online | `02-online.xlsx` / `Pesanan Online` |
-| `order_items` | baris item pesanan | `02-online.xlsx` / `Item Online` |
-| `order_events` | kejadian proses pengemasan dan retur | `02-online.xlsx` / `Proses Online`, `Retur Online` |
-| `pos_transactions` | header struk kasir | `03-kasir.xlsx` / `Penjualan Kasir` |
-| `pos_transaction_items` | baris item struk kasir | `03-kasir.xlsx` / `Item Kasir` |
-| `stock_movements` | buku besar mutasi stok + saldo pembuka + snapshot BIN | `00-referensi.xlsx` / `Stok Awal`, `01-gudang.xlsx` / `Aktivitas`, `Saldo BIN` |
-| `physical_stock_counts` | hasil hitung fisik per baris | `01-gudang.xlsx` / `Hitung Fisik` |
+| Tabel                   | Isi                                                           | Sumber Excel                                                                   |
+| ----------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `import_runs`           | jejak setiap eksekusi impor (waktu, jumlah baris, peringatan) | —                                                                              |
+| `locations`             | master lokasi                                                 | `00-referensi.xlsx` / `Lokasi`                                                 |
+| `bins`                  | master BIN per lokasi                                         | `01-gudang.xlsx` / `Saldo BIN`                                                 |
+| `items`                 | master produk (SKU, jenis, ukuran)                            | `00-referensi.xlsx` / `Produk`                                                 |
+| `item_locations`        | SKU pernah berada di lokasi + BIN mana                        | `01-gudang.xlsx` / `Saldo BIN`                                                 |
+| `orders`                | header pesanan online                                         | `02-online.xlsx` / `Pesanan Online`                                            |
+| `order_items`           | baris item pesanan                                            | `02-online.xlsx` / `Item Online`                                               |
+| `order_events`          | kejadian proses pengemasan dan retur                          | `02-online.xlsx` / `Proses Online`, `Retur Online`                             |
+| `pos_transactions`      | header struk kasir                                            | `03-kasir.xlsx` / `Penjualan Kasir`                                            |
+| `pos_transaction_items` | baris item struk kasir                                        | `03-kasir.xlsx` / `Item Kasir`                                                 |
+| `stock_movements`       | buku besar mutasi stok + saldo pembuka + snapshot BIN         | `00-referensi.xlsx` / `Stok Awal`, `01-gudang.xlsx` / `Aktivitas`, `Saldo BIN` |
+| `physical_stock_counts` | hasil hitung fisik per baris                                  | `01-gudang.xlsx` / `Hitung Fisik`                                              |
 
 Relasi utama:
 
@@ -44,16 +44,16 @@ Catatan desain penting:
 
 ### 1.2 Kolom waktu yang dipilih per file
 
-| File / sheet | Kolom waktu | Alasan |
-|---|---|---|
-| `00-referensi` / `Stok Awal` | `waktu` = `2026-11-01 00:00:00` | saldo pembuka; semua mutasi dihitung dari titik ini |
-| `01-gudang` / `Aktivitas` | **`waktu_kejadian`** | waktu bisnis kejadian; `waktu_masuk_laporan` hanya jejak kapan laporan masuk dan bisa telat, jadi tidak dipakai menggeser waktu stok |
-| `01-gudang` / `Saldo BIN` | `waktu_ekspor` | waktu snapshot; hanya bukti, bukan mutasi |
-| `01-gudang` / `Hitung Fisik` | **`waktu_baris`** (pembanding); `waktu_mulai` (mulai) | `waktu_baris` adalah waktu baris hitung yang dibandingkan dengan ledger; `waktu_mulai` hanya disimpan sebagai `started_at` |
-| `02-online` / `Pesanan Online` | `waktu_pesan`, `waktu_catat`, `tanggal_bayar` | `waktu_pesan` = kejadian pesanan; `waktu_catat` = kapan status dicatat; `tanggal_bayar` hanya tanggal (tanpa jam) |
-| `02-online` / `Proses Online` | `waktu_catat`, `waktu_kemas`, `waktu_ubah`, `waktu_efek_stok` | waktu proses dibuat, waktu barang dikemas, waktu status diubah; `waktu_efek_stok` kosong di seluruh data |
-| `02-online` / `Retur Online` | `waktu_catat`, `waktu_selesai` | retur dicatat dan retur selesai |
-| `03-kasir` | `waktu_catat` | waktu struk dicatat |
+| File / sheet                   | Kolom waktu                                                   | Alasan                                                                                                                               |
+| ------------------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `00-referensi` / `Stok Awal`   | `waktu` = `2026-11-01 00:00:00`                               | saldo pembuka; semua mutasi dihitung dari titik ini                                                                                  |
+| `01-gudang` / `Aktivitas`      | **`waktu_kejadian`**                                          | waktu bisnis kejadian; `waktu_masuk_laporan` hanya jejak kapan laporan masuk dan bisa telat, jadi tidak dipakai menggeser waktu stok |
+| `01-gudang` / `Saldo BIN`      | `waktu_ekspor`                                                | waktu snapshot; hanya bukti, bukan mutasi                                                                                            |
+| `01-gudang` / `Hitung Fisik`   | **`waktu_baris`** (pembanding); `waktu_mulai` (mulai)         | `waktu_baris` adalah waktu baris hitung yang dibandingkan dengan ledger; `waktu_mulai` hanya disimpan sebagai `started_at`           |
+| `02-online` / `Pesanan Online` | `waktu_pesan`, `waktu_catat`, `tanggal_bayar`                 | `waktu_pesan` = kejadian pesanan; `waktu_catat` = kapan status dicatat; `tanggal_bayar` hanya tanggal (tanpa jam)                    |
+| `02-online` / `Proses Online`  | `waktu_catat`, `waktu_kemas`, `waktu_ubah`, `waktu_efek_stok` | waktu proses dibuat, waktu barang dikemas, waktu status diubah; `waktu_efek_stok` kosong di seluruh data                             |
+| `02-online` / `Retur Online`   | `waktu_catat`, `waktu_selesai`                                | retur dicatat dan retur selesai                                                                                                      |
+| `03-kasir`                     | `waktu_catat`                                                 | waktu struk dicatat                                                                                                                  |
 
 ### 1.3 Rumus cek stok
 
@@ -106,7 +106,7 @@ Langkah di atas cukup untuk menjalankan CLI. Bagian 2.1 hanya diperlukan bila in
 
 ### 2.1 Antarmuka Web (Opsional)
 
-Halaman web tidak diwajibkan oleh tugas; jalur wajibnya adalah CLI. Untuk memakainya:
+Halaman web tidak diwajibkan oleh tugas; jalur wajibnya adalah CLI. Untuk memakainya (atau setelah mengubah tampilan/CSS):
 
 ```bash
 npm install
@@ -114,15 +114,15 @@ npm run build
 php artisan serve
 ```
 
-Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman ini publik, tidak perlu login, dan memakai service yang sama dengan perintah terminal sehingga hasilnya identik. PHP yang dipakai web server (Apache/Laragon) juga harus memuat ekstensi `zip`; setelah mengaktifkannya, restart Apache.
+Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman ini publik, tidak perlu login, memakai layout **sidebar** responsif (`Ringkasan`, `Impor Excel`, `Rekap Stok Terakhir`, `Cek Stok`, `Cek Pesanan`), dan memakai service yang sama dengan perintah terminal sehingga hasilnya identik. PHP yang dipakai web server (Apache/Laragon) juga harus memuat ekstensi `zip`; setelah mengaktifkannya, restart Apache.
 
-| Halaman | Fungsi |
-|---|---|
-| `/toko` | ringkasan jumlah data, status impor terakhir, form unggah **Impor Manual (File Excel Eksternal)**, form cek stok, form cek pesanan |
-| `/toko/stok?sku=...&lokasi=...&waktu=...` | angka unit, asumsi, rincian ledger, dan perbandingan hitung fisik |
-| `/toko/pesanan?nomor=...` | identitas, item, kejadian kronologis, dua keputusan, batal/retur, catatan data |
+| Halaman                                   | Fungsi                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/toko`                                   | 5 kartu ringkasan (termasuk **Total stok aktif**), status impor terakhir, form unggah **Impor Manual (File Excel Eksternal)**, form cek stok (dengan tombol **Gunakan waktu sekarang** & default waktu dinamis), form cek pesanan, dan tabel **Rekap Stok Terakhir** (`Stok Awal + Mutasi = Stok Terakhir`, pencarian `?q=...`, total keseluruhan, dan pagination 10 baris/halaman) |
+| `/toko/stok?sku=...&lokasi=...&waktu=...` | angka unit, asumsi dinamis, rincian ledger dengan kolom **Saldo** berjalan & total akhir, serta perbandingan hitung fisik                                                                                                                                                                                                                                                           |
+| `/toko/pesanan?nomor=...`                 | identitas, item, kejadian kronologis, dua keputusan, batal/retur, catatan data                                                                                                                                                                                                                                                                                                      |
 
-Form impor manual menerima unggahan file Excel eksternal langsung dari perangkat Anda (bisa keempat file sekaligus atau file tertentu saja jika master data sudah ada) secara idempoten; ringkasan baris baru/duplikat dan peringatan ditampilkan di halaman. Untuk pengembangan, `npm run dev` bisa dipakai sebagai pengganti `npm run build`.
+Form impor manual menerima unggahan file Excel eksternal langsung dari perangkat Anda (bisa keempat file sekaligus atau file tertentu saja jika master data sudah ada): baris baru ditambahkan, baris dengan `natural_key` sama yang field-nya berubah diperbarui otomatis, dan baris yang sama persis dilewati. Ringkasan baris baru/diperbarui/sama dilewati dan peringatan ditampilkan di halaman. Untuk pengembangan, `npm run dev` bisa dipakai sebagai pengganti `npm run build`.
 
 ---
 
@@ -134,6 +134,8 @@ php artisan toko:import
 php artisan toko:import --dir="D:\arsip-excel\toko"
 # atau pilih file eksternal satuan/parsial:
 php artisan toko:import --referensi="D:\file\ref.xlsx" --gudang="D:\file\gudang-baru.xlsx"
+# opsional: kosongkan data bisnis lama sebelum impor:
+php artisan toko:import --fresh
 ```
 
 Empat file sumber data: `00-referensi.xlsx`, `01-gudang.xlsx`, `02-online.xlsx`, `03-kasir.xlsx` (atau file eksternal dengan struktur sheet yang sama). Untuk impor manual lewat web, buka `/toko` dan unggah file eksternal langsung melalui form **Impor Manual (File Excel Eksternal)** tanpa harus menaruh file ke folder `data/`.
@@ -162,7 +164,8 @@ Folder: C:\laragon\www\test_sneaker\data
 +-------------------+-----------------+-------+
 
 Baris baru disimpan : 3190
-Baris duplikat dilewati : 0
+Baris diperbarui    : 0
+Baris sama dilewati : 0
 
 Peringatan:
  - 03-kasir.xlsx / Item Kasir baris 45: BIN tidak ditemukan pada lokasi struk (BIN-0014)
@@ -179,13 +182,13 @@ php artisan toko:import
 php artisan toko:import
 ```
 
-Impor kedua menghasilkan `Baris baru disimpan : 0` dan `Baris duplikat dilewati : 3190`. Jumlah baris seluruh tabel transaksi tidak berubah.
+Impor kedua (dengan isi file sama) menghasilkan `Baris baru disimpan : 0`, `Baris diperbarui : 0`, dan `Baris sama dilewati : 3190`. Jumlah baris seluruh tabel transaksi tidak berubah. Jika ada baris yang `natural_key`-nya sama tetapi nilai kolomnya berubah pada file Excel baru, baris tersebut diperbarui otomatis (tetap tanpa menggandakan baris).
 
 Mekanismenya:
 
 - Setiap baris punya `natural_key` unik yang berasal dari kunci bisnis sumber, misalnya `aktivitas:ACT-0019`, `pesanan:ORD-0057`, `order-item:OL-0058`, `proses:FUL-0057`, `retur:RET-0001`, `struk:POS-0060`, `struk-item:SL-0086`, `hitung:CL-0003`, `stok-awal:SKU-0045:CABANG-PUSAT`, `saldo-bin:BAL-0032`, `produk:SKU-0045`.
 - Setiap baris juga punya `row_fingerprint` = SHA-256 dari `source_file | source_sheet | natural_key | source_row` sebagai jejak audit.
-- Penyimpanan memakai `insertOrIgnore` di dalam satu `DB::transaction()`. Karena `natural_key` unik, file yang sama (bahkan yang namanya berubah) tidak menambah transaksi baru.
+- Penyimpanan dilakukan di dalam satu `DB::transaction()`: `natural_key` baru akan di-insert, `natural_key` yang sudah ada dengan nilai kolom berubah akan di-update (sehingga dashboard, cek stok, dan cek pesanan langsung mengikuti data terbaru), sedangkan baris dengan isi yang sama persis dilewati.
 - `import_runs` bertambah satu baris setiap eksekusi sebagai log audit. Yang dimaksud “jumlah transaksi tetap” adalah tabel bisnis di atas, bukan log impor.
 
 ---
@@ -336,10 +339,10 @@ Pembatalan / Retur:
 
 - **SKU terkait:** `SKU-0017` (ukuran 37), lokasi `CABANG-PUSAT`.
 - **Bukti:**
-  - `01-gudang.xlsx` / sheet `Hitung Fisik` / **baris 4** → `CL-0003 | CNT-0001 | SKU-0017 | CABANG-PUSAT | BIN-0043 | closed | 2026-06-15 02:11:50 | 2026-06-15 02:11:50 | sistem 9 | dihitung 0 | selisih -9`.
-  - Satu kelompok dengan baris 2–11 (semua `CNT-0001`, `BIN-0043`, tanggal `2026-06-15`).
-  - `00-referensi.xlsx` / `Stok Awal` / **baris 18** → saldo awal `SKU-0017` di `CABANG-PUSAT` = **0** pada `2026-11-01 00:00:00`.
-  - `01-gudang.xlsx` / `Saldo BIN` → snapshot `2026-11-05 04:36:09`.
+    - `01-gudang.xlsx` / sheet `Hitung Fisik` / **baris 4** → `CL-0003 | CNT-0001 | SKU-0017 | CABANG-PUSAT | BIN-0043 | closed | 2026-06-15 02:11:50 | 2026-06-15 02:11:50 | sistem 9 | dihitung 0 | selisih -9`.
+    - Satu kelompok dengan baris 2–11 (semua `CNT-0001`, `BIN-0043`, tanggal `2026-06-15`).
+    - `00-referensi.xlsx` / `Stok Awal` / **baris 18** → saldo awal `SKU-0017` di `CABANG-PUSAT` = **0** pada `2026-11-01 00:00:00`.
+    - `01-gudang.xlsx` / `Saldo BIN` → snapshot `2026-11-05 04:36:09`.
 - **Apa yang terlihat:** hitung fisik menunjukkan sistem 9 tetapi fisik 0 (selisih −9, "barang hilang"). Staf bisa langsung menyimpulkan ada kehilangan atau memberi tahu pelanggan bahwa stok habis.
 - **Akibat jika langsung bertindak:** staf mencatat selisih/kerugian yang tidak nyata, atau menolak penjualan; padahal data itu berasal dari Juni 2026 — 4,5 bulan sebelum periode data dimulai dan sebelum stok awal disusun.
 - **Pemeriksaan lebih dulu:** pastikan tanggal kegiatan hitung (`2026-06-15`) dan cakupannya (hanya `BIN-0043`, bukan seluruh cabang); cocokkan dengan `Saldo BIN` per BIN pada waktu ekspor; lakukan hitung ulang untuk seluruh lokasi pada waktu sekarang. Program menolak mengurangkan angka ini dan menuliskan kedua alasannya.
@@ -348,24 +351,24 @@ Pembatalan / Retur:
 
 - **Transaksi terkait:** `ORD-0057` (`SKU-0045`, ukuran 42, `GUDANG-ONLINE`).
 - **Bukti:**
-  - `02-online.xlsx` / `Pesanan Online` / **baris 58** → `ORD-0057 | GUDANG-ONLINE | AWAITING_COLLECTION | DONE ONLINE | waktu_pesan 2026-11-04 14:56:12 | tanggal_bayar KOSONG | waktu_catat 2026-11-04 15:00:24`.
-  - `02-online.xlsx` / `Item Online` / **baris 59** → `OL-0058 | ORD-0057 | SKU-0045 | 1 | 0`.
-  - `02-online.xlsx` / `Proses Online` / **baris 58** → `FUL-0057 | OL-0058 | SKU-0045 | 1 | DONE ONLINE | waktu_catat 2026-11-04 16:04:52 | waktu_kemas 2026-11-04 16:28:07`.
-  - `01-gudang.xlsx` / `Aktivitas` / **baris 502** → `ACT-0477 | 2026-11-04 16:28:07 | sales_final | -1 | active | id_asal FUL-0057`.
+    - `02-online.xlsx` / `Pesanan Online` / **baris 58** → `ORD-0057 | GUDANG-ONLINE | AWAITING_COLLECTION | DONE ONLINE | waktu_pesan 2026-11-04 14:56:12 | tanggal_bayar KOSONG | waktu_catat 2026-11-04 15:00:24`.
+    - `02-online.xlsx` / `Item Online` / **baris 59** → `OL-0058 | ORD-0057 | SKU-0045 | 1 | 0`.
+    - `02-online.xlsx` / `Proses Online` / **baris 58** → `FUL-0057 | OL-0058 | SKU-0045 | 1 | DONE ONLINE | waktu_catat 2026-11-04 16:04:52 | waktu_kemas 2026-11-04 16:28:07`.
+    - `01-gudang.xlsx` / `Aktivitas` / **baris 502** → `ACT-0477 | 2026-11-04 16:28:07 | sales_final | -1 | active | id_asal FUL-0057`.
 - **Apa yang terlihat:** status mengandung kata `DONE`, barang sudah dikemas, dan stok sudah dikurangi. Pelanggan mengaku sudah membayar dan ingin mengambil barang. Semua terlihat "siap serah".
 - **Akibat jika langsung bertindak:** barang diserahkan tanpa bukti pembayaran yang tercatat → potensi kerugian; status `DONE ONLINE` juga bukan status yang dikenal program sehingga artinya belum pasti.
 - **Pemeriksaan lebih dulu:** cek mutasi/riwayat pembayaran (tanggal, nominal, rekening) di sistem online; konfirmasi arti `DONE ONLINE`; pastikan barang belum pernah diserahkan. Program menjawab Handover `BELUM BISA DIPASTIKAN` dengan alasan di atas.
 
 ### 6.1 Anomali tambahan yang ditemukan (bukan dua kasus utama)
 
-| Temuan | Bukti | Implikasi |
-|---|---|---|
-| Pesanan batal tetapi barang tercatat dikemas | `02-online.xlsx` / `Pesanan Online` / baris 7 (`ORD-0006`, `CANCELLED`, dicatat 11:03:21) dan `Proses Online` / baris 6 (`FUL-0005`, `waktu_kemas 11:08:56`); `Retur Online` / baris 2 (`RET-0001`, REFUND, `completed`, CANCEL) | staf bisa mengemas/menyerahkan pesanan yang sudah batal |
-| Kasir mencatat pembatalan dengan jumlah negatif | `03-kasir.xlsx` / `Penjualan Kasir` / baris 15 (`POS-0060`, `CANCEL`) dan `Item Kasir` / baris 19 (`SL-0086`, `SKU-0019`, jumlah **-1**, BIN kosong) | penjumlahan naif kolom jumlah kasir bisa mengurangi stok dua kali |
-| Proses selesai tanpa mutasi stok | `02-online.xlsx` / `Proses Online` baris 7 (`FUL-0006`) dan 8 lainnya: `FUL-0001, 0002, 0006, 0017, 0018, 0019, 0038, 0044` berstatus `DONE` tetapi tidak punya baris Aktivitas | stok bisa tampak lebih banyak daripada fisik |
-| BIN di struk bukan milik lokasi struk | `03-kasir.xlsx` / `Item Kasir` / baris 45 (`SL-0043`, `BIN-0014`) dengan `Penjualan Kasir` / baris 36 (`POS-0034`, `GUDANG-ONLINE`), sedangkan `BIN-0014` hanya ada di `CABANG-PUSAT` (`Saldo BIN` / baris 100, `BAL-0815`) | asal BIN tidak dapat dipercaya; jangan pakai BIN kasir untuk perbandingan per BIN |
-| Snapshot BIN negatif | `01-gudang.xlsx` / `Saldo BIN` / baris 17 (`BAL-0032`, `SKU-0016`, `CABANG-PUSAT`, `BIN-0001`, **-1**) | snapshot menunjukkan anomali yang perlu dihitung ulang |
-| Reservasi tidak mengurangi stok | `01-gudang.xlsx` / `Aktivitas` / baris 481 (`ACT-0466`, `reserved`, jumlah 1, **`mengubah_stok = 0`**) | stok tersedia menurut catatan tidak memperhitungkan reservasi; jangan pakai sebagai "available to promise" tanpa aturan tambahan |
+| Temuan                                          | Bukti                                                                                                                                                                                                                            | Implikasi                                                                                                                        |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Pesanan batal tetapi barang tercatat dikemas    | `02-online.xlsx` / `Pesanan Online` / baris 7 (`ORD-0006`, `CANCELLED`, dicatat 11:03:21) dan `Proses Online` / baris 6 (`FUL-0005`, `waktu_kemas 11:08:56`); `Retur Online` / baris 2 (`RET-0001`, REFUND, `completed`, CANCEL) | staf bisa mengemas/menyerahkan pesanan yang sudah batal                                                                          |
+| Kasir mencatat pembatalan dengan jumlah negatif | `03-kasir.xlsx` / `Penjualan Kasir` / baris 15 (`POS-0060`, `CANCEL`) dan `Item Kasir` / baris 19 (`SL-0086`, `SKU-0019`, jumlah **-1**, BIN kosong)                                                                             | penjumlahan naif kolom jumlah kasir bisa mengurangi stok dua kali                                                                |
+| Proses selesai tanpa mutasi stok                | `02-online.xlsx` / `Proses Online` baris 7 (`FUL-0006`) dan 8 lainnya: `FUL-0001, 0002, 0006, 0017, 0018, 0019, 0038, 0044` berstatus `DONE` tetapi tidak punya baris Aktivitas                                                  | stok bisa tampak lebih banyak daripada fisik                                                                                     |
+| BIN di struk bukan milik lokasi struk           | `03-kasir.xlsx` / `Item Kasir` / baris 45 (`SL-0043`, `BIN-0014`) dengan `Penjualan Kasir` / baris 36 (`POS-0034`, `GUDANG-ONLINE`), sedangkan `BIN-0014` hanya ada di `CABANG-PUSAT` (`Saldo BIN` / baris 100, `BAL-0815`)      | asal BIN tidak dapat dipercaya; jangan pakai BIN kasir untuk perbandingan per BIN                                                |
+| Snapshot BIN negatif                            | `01-gudang.xlsx` / `Saldo BIN` / baris 17 (`BAL-0032`, `SKU-0016`, `CABANG-PUSAT`, `BIN-0001`, **-1**)                                                                                                                           | snapshot menunjukkan anomali yang perlu dihitung ulang                                                                           |
+| Reservasi tidak mengurangi stok                 | `01-gudang.xlsx` / `Aktivitas` / baris 481 (`ACT-0466`, `reserved`, jumlah 1, **`mengubah_stok = 0`**)                                                                                                                           | stok tersedia menurut catatan tidak memperhitungkan reservasi; jangan pakai sebagai "available to promise" tanpa aturan tambahan |
 
 ---
 
@@ -374,29 +377,30 @@ Pembatalan / Retur:
 Program tidak perlu diubah untuk file baru yang **struktur sheet dan kolomnya sama**. Langkah operasional:
 
 1. **Simpan salinan file asli** (jangan menimpa arsip lama).
-   - File baru tidak harus ditaruh di `data/` dan namanya boleh berbeda (mis. `gudang-2026-11-06.xlsx`):
-     - Lewat web `/toko`: langsung unggah file eksternal pada input yang sesuai (**Referensi**, **Gudang**, **Pesanan Online**, atau **Kasir**) — bisa unggah file baru yang dikirim hari itu saja karena master ID di database dimuat otomatis.
-     - Lewat CLI: jalankan `php artisan toko:import --gudang="D:\path\gudang-2026-11-06.xlsx"` (atau `--dir="D:\path\folder"` bila memakai keempat nama file standar).
-2. Jika menaruh di folder standar, jalankan `php artisan toko:import --dir=data`.
-3. Baca ringkasan: jumlah baris baru, baris duplikat, dan peringatan (mis. BIN tidak dikenal). Periksa `import_runs` untuk jejak setiap eksekusi:
+    - File baru tidak harus ditaruh di `data/` dan namanya boleh berbeda (mis. `gudang-2026-11-06.xlsx`):
+        - Lewat web `/toko`: langsung unggah file eksternal pada input yang sesuai (**Referensi**, **Gudang**, **Pesanan Online**, atau **Kasir**) — bisa unggah file baru yang dikirim hari itu saja karena master ID di database dimuat otomatis.
+        - Lewat CLI: jalankan `php artisan toko:import --gudang="D:\path\gudang-2026-11-06.xlsx"` (atau `--dir="D:\path\folder"` bila memakai keempat nama file standar).
+2. Jika menaruh di folder standar, jalankan `php artisan toko:import --dir=data` (tambahkan `--fresh` hanya bila ingin mengosongkan data bisnis lama terlebih dahulu).
+3. Baca ringkasan: jumlah baris baru, baris diperbarui, baris sama dilewati, dan peringatan (mis. BIN tidak dikenal). Periksa `import_runs` untuk jejak setiap eksekusi:
 
-   ```bash
-   php artisan tinker --execute="dump(DB::table('import_runs')->latest('id')->first());"
-   ```
+    ```bash
+    php artisan tinker --execute="dump(DB::table('import_runs')->latest('id')->first());"
+    ```
+
 4. Jalankan ulang cek stok/pesanan yang relevan. Perhitungan selalu dibangun dari ledger, jadi hasil otomatis memakai data terbaru.
 
-**Mengenali transaksi yang sudah pernah diimpor.** Setiap baris bisnis punya `natural_key` unik (mis. `aktivitas:ACT-0019`, `pesanan:ORD-0057`, `struk:POS-0060`) dan `row_fingerprint` SHA-256. Impor memakai `insertOrIgnore`, sehingga:
+**Mengenali transaksi yang sudah pernah diimpor.** Setiap baris bisnis punya `natural_key` unik (mis. `aktivitas:ACT-0019`, `pesanan:ORD-0057`, `struk:POS-0060`) dan `row_fingerprint` SHA-256. Penyimpanan memakai pencocokan `natural_key` + perbandingan kolom:
 
-- File yang sama dikirim ulang → 0 baris baru.
-- File yang sama dengan nama file berbeda → tetap 0 baris baru karena `natural_key` sama.
+- File yang sama dikirim ulang tanpa perubahan isi → 0 baris baru, 0 diperbarui (idempoten).
+- File yang sama dengan nama file berbeda dan isi sama → tetap 0 baris baru karena `natural_key` dan isi kolom sama.
+- File baru dengan `natural_key` sama namun isi kolom berubah (mis. status pesanan, `tanggal_bayar`, atau jumlah stok berubah) → baris yang bersangkutan diperbarui otomatis mengikuti file terbaru.
 - Satu transaksi yang muncul di dua file (mis. `FUL-0057` di Proses Online dan Aktivitas) tetap tersimpan sebagai dua fakta berbeda dengan kunci berbeda; efek stok hanya dihitung dari Aktivitas.
 
-**Transaksi lama yang baru dikirim (late-arriving).** Baris dengan `natural_key` baru akan masuk sebagai baris baru; baris lama tidak diubah. Karena cek stok menghitung ulang dari ledger pada waktu yang diminta, hasil cek historis otomatis berubah dan menjadi lebih lengkap. Dampaknya:
+**Transaksi lama yang baru dikirim (late-arriving).** Baris dengan `natural_key` baru akan masuk sebagai baris baru; baris dengan `natural_key` lama yang nilainya berubah akan diperbarui. Karena cek stok menghitung ulang dari ledger pada waktu yang diminta, hasil cek historis dan ringkasan dashboard otomatis berubah mengikuti data terbaru. Dampaknya:
 
 - Cek stok setelah tanggal kejadian akan memasukkan transaksi telat tersebut.
 - Selisih hitung fisik bisa berubah; jalankan ulang `toko:cek-stok` untuk tanggal hitung fisik dan catat mutasi telat sebagai penjelas selisih.
 - `waktu_masuk_laporan` tetap disimpan sebagai jejak kapan data diterima, tanpa menggeser `waktu_kejadian`.
-- Jika satu transaksi yang sudah ada ternyata **dikoreksi** (bukan transaksi baru), program tidak menimpanya; koreksi harus dikirim sebagai baris baru dengan `id` berbeda atau ditangani manual. Ini batasan yang disengaja agar data sumber tidak tertimpa diam-diam.
 
 ---
 
