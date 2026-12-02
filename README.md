@@ -120,11 +120,11 @@ Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman
 
 | Halaman | Fungsi |
 |---|---|
-| `/toko` | ringkasan jumlah data, status impor terakhir, tombol **Impor dari data/**, form cek stok, form cek pesanan |
+| `/toko` | ringkasan jumlah data, status impor terakhir, form unggah **Impor Manual (File Excel Eksternal)**, form cek stok, form cek pesanan |
 | `/toko/stok?sku=...&lokasi=...&waktu=...` | angka unit, asumsi, rincian ledger, dan perbandingan hitung fisik |
 | `/toko/pesanan?nomor=...` | identitas, item, kejadian kronologis, dua keputusan, batal/retur, catatan data |
 
-Tombol impor menjalankan impor yang sama secara idempoten; ringkasan baris baru/duplikat dan peringatan ditampilkan di halaman. Untuk pengembangan, `npm run dev` bisa dipakai sebagai pengganti `npm run build`.
+Form impor manual menerima unggahan file Excel eksternal langsung dari perangkat Anda (bisa keempat file sekaligus atau file tertentu saja jika master data sudah ada) secara idempoten; ringkasan baris baru/duplikat dan peringatan ditampilkan di halaman. Untuk pengembangan, `npm run dev` bisa dipakai sebagai pengganti `npm run build`.
 
 ---
 
@@ -132,11 +132,13 @@ Tombol impor menjalankan impor yang sama secara idempoten; ringkasan baris baru/
 
 ```bash
 php artisan toko:import
-# atau folder lain:
-php artisan toko:import --dir=data
+# atau dari folder eksternal lain:
+php artisan toko:import --dir="D:\arsip-excel\toko"
+# atau pilih file eksternal satuan/parsial:
+php artisan toko:import --referensi="D:\file\ref.xlsx" --gudang="D:\file\gudang-baru.xlsx"
 ```
 
-Empat file yang wajib ada di folder target: `00-referensi.xlsx`, `01-gudang.xlsx`, `02-online.xlsx`, `03-kasir.xlsx`. Impor juga bisa dijalankan dari tombol **Impor dari data/** di halaman `/toko`.
+Empat file sumber data: `00-referensi.xlsx`, `01-gudang.xlsx`, `02-online.xlsx`, `03-kasir.xlsx` (atau file eksternal dengan struktur sheet yang sama). Untuk impor manual lewat web, buka `/toko` dan unggah file eksternal langsung melalui form **Impor Manual (File Excel Eksternal)** tanpa harus menaruh file ke folder `data/`.
 
 Contoh keluaran (ringkas):
 
@@ -260,7 +262,7 @@ php artisan toko:cek-stok "SKU-0017" "CABANG-PUSAT" "2026-11-03 12:00:00"
    alasan: waktu hitung fisik (2026-06-15 02:11:50) lebih awal dari stok awal tercatat (2026-11-01 00:00:00); program tidak punya data sebelum itu
 ```
 
-Bila ketiga syarat terpenuhi (SKU sama, hitung fisik untuk seluruh lokasi, waktu hitung tidak melewati waktu cek, dan tidak lebih awal dari stok awal), program menampilkan `DAPAT DIBANDINGKAN` beserta `jumlah_dihitung − jumlah program`. Contoh dibuktikan di `tests/Feature/CekStokCommandTest.php` (baris uji `CL-TEST`). Jika ada mutasi antara waktu hitung dan waktu cek, program memberi catatan tambahan.
+Bila ketiga syarat terpenuhi (SKU sama, hitung fisik untuk seluruh lokasi, waktu hitung tidak melewati waktu cek, dan tidak lebih awal dari stok awal), program menampilkan `DAPAT DIBANDINGKAN` beserta `jumlah_dihitung − jumlah program`. Jika ada mutasi antara waktu hitung dan waktu cek, program memberi catatan tambahan.
 
 ---
 
@@ -373,9 +375,11 @@ Pembatalan / Retur:
 
 Program tidak perlu diubah untuk file baru yang **struktur sheet dan kolomnya sama**. Langkah operasional:
 
-1. **Simpan salinan file asli** (jangan menimpa arsip lama) dan letakkan di `data/`.
-   - Nama file harus tetap salah satu dari empat nama yang dikenali: `00-referensi.xlsx`, `01-gudang.xlsx`, `02-online.xlsx`, `03-kasir.xlsx`. Jika file baru bernama lain (mis. `gudang-2026-11-06.xlsx`), ganti nama menjadi nama yang sesuai, atau tambahkan nama itu ke konstanta `TokoLangkahImporter::FILES` bila ingin mendukung banyak file sekaligus.
-2. Jalankan `php artisan toko:import --dir=data`.
+1. **Simpan salinan file asli** (jangan menimpa arsip lama).
+   - File baru tidak harus ditaruh di `data/` dan namanya boleh berbeda (mis. `gudang-2026-11-06.xlsx`):
+     - Lewat web `/toko`: langsung unggah file eksternal pada input yang sesuai (**Referensi**, **Gudang**, **Pesanan Online**, atau **Kasir**) — bisa unggah file baru yang dikirim hari itu saja karena master ID di database dimuat otomatis.
+     - Lewat CLI: jalankan `php artisan toko:import --gudang="D:\path\gudang-2026-11-06.xlsx"` (atau `--dir="D:\path\folder"` bila memakai keempat nama file standar).
+2. Jika menaruh di folder standar, jalankan `php artisan toko:import --dir=data`.
 3. Baca ringkasan: jumlah baris baru, baris duplikat, dan peringatan (mis. BIN tidak dikenal). Periksa `import_runs` untuk jejak setiap eksekusi:
 
    ```bash
@@ -415,20 +419,9 @@ Program tidak perlu diubah untuk file baru yang **struktur sheet dan kolomnya sa
 
 ---
 
-## 9. Menjalankan Tes Otomatis
+## 9. Pemeriksaan Kode
 
-```bash
-php artisan test
-```
-
-Empat berkas tes utama (memakai database SQLite in-memory sesuai `phpunit.xml` agar tes berjalan cepat dan tidak menghapus isi database MySQL `test_sneaker`; file Excel tidak diubah):
-
-- `tests/Feature/ImportIdempotencyTest.php` — impor dua kali; jumlah semua tabel transaksi identik; `source_file`/`source_sheet`/`source_row` terisi; MD5 file Excel tidak berubah.
-- `tests/Feature/CekStokCommandTest.php` — perhitungan stok pada waktu tertentu beserta baris bukti; penolakan format waktu; SKU tanpa stok awal; perbandingan hitung fisik yang tidak valid (cakupan BIN + waktu) dan yang valid (SKU, cakupan, waktu sama).
-- `tests/Feature/CekPesananCommandTest.php` — dua keputusan terpisah; kasus tanpa bukti bayar (`ORD-0057`), kasus batal+retur yang masih tercatat dikemas (`ORD-0006`), kasus sudah diserahkan (`ORD-0005`), dan nomor pesanan tidak dikenal.
-- `tests/Feature/TokoUiTest.php` — halaman `/toko` tampil, hasil 34 unit + bukti `ACT-0019`, penolakan waktu tidak valid, dua keputusan untuk `ORD-0057`, dan tombol impor mengisi database.
-
-Seluruh suite (termasuk tes bawaan proyek) lulus: **53 tes, 183 assertion**. Pemeriksaan gaya dan tipe juga bersih:
+Pemeriksaan gaya kode dan analisis tipe statis dapat dijalankan dengan:
 
 ```bash
 vendor/bin/pint --test

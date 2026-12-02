@@ -29,10 +29,48 @@ class TokoController extends Controller
         ]);
     }
 
-    public function import(TokoLangkahImporter $importer): RedirectResponse
+    public function import(Request $request, TokoLangkahImporter $importer): RedirectResponse
     {
+        $request->validate([
+            'referensi' => ['nullable', 'file', 'extensions:xlsx,xls', 'max:20480'],
+            'gudang' => ['nullable', 'file', 'extensions:xlsx,xls', 'max:20480'],
+            'online' => ['nullable', 'file', 'extensions:xlsx,xls', 'max:20480'],
+            'kasir' => ['nullable', 'file', 'extensions:xlsx,xls', 'max:20480'],
+        ], [
+            '*.file' => 'File yang diunggah tidak valid.',
+            '*.extensions' => 'File harus berformat .xlsx atau .xls.',
+            '*.max' => 'Ukuran file maksimal 20 MB.',
+        ]);
+
+        /** @var array<string, array{path: string, name?: string}> $files */
+        $files = [];
+        foreach (['referensi', 'gudang', 'online', 'kasir'] as $type) {
+            $uploaded = $request->file($type);
+            if ($uploaded === null) {
+                continue;
+            }
+
+            $realPath = $uploaded->getRealPath();
+            if ($realPath !== false) {
+                $files[$type] = [
+                    'path' => $realPath,
+                    'name' => $uploaded->getClientOriginalName(),
+                ];
+            }
+        }
+
+        if ($files === []) {
+            return redirect()->route('toko.index')
+                ->withErrors(['import_files' => 'Pilih minimal satu file Excel eksternal untuk diimpor.']);
+        }
+
+        if (! isset($files['referensi']) && DB::table('items')->count() === 0) {
+            return redirect()->route('toko.index')
+                ->withErrors(['import_files' => 'Master produk/lokasi masih kosong. Unggah file Referensi terlebih dahulu atau bersamaan dengan file lainnya.']);
+        }
+
         try {
-            $importer->import(base_path('data'));
+            $importer->importFiles($files, 'upload-manual');
         } catch (Throwable $e) {
             return redirect()->route('toko.index')->with('error', 'Impor gagal: '.$e->getMessage());
         }
@@ -41,6 +79,7 @@ class TokoController extends Controller
             'inserted' => $importer->inserted,
             'skipped' => $importer->skipped,
             'warnings' => $importer->warnings,
+            'processed' => $importer->processed,
         ]);
     }
 

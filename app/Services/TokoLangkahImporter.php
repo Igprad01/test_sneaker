@@ -12,10 +12,18 @@ use RuntimeException;
 class TokoLangkahImporter
 {
     public const FILES = [
-        '00-referensi.xlsx',
-        '01-gudang.xlsx',
-        '02-online.xlsx',
-        '03-kasir.xlsx',
+        'referensi' => '00-referensi.xlsx',
+        'gudang' => '01-gudang.xlsx',
+        'online' => '02-online.xlsx',
+        'kasir' => '03-kasir.xlsx',
+    ];
+
+    /** @var array<string, list<string>> */
+    private const REQUIRED_SHEETS = [
+        'referensi' => ['Lokasi', 'Produk', 'Stok Awal'],
+        'gudang' => ['Saldo BIN', 'Aktivitas', 'Hitung Fisik'],
+        'online' => ['Pesanan Online', 'Item Online', 'Proses Online', 'Retur Online'],
+        'kasir' => ['Penjualan Kasir', 'Item Kasir'],
     ];
 
     public int $inserted = 0;
@@ -48,40 +56,103 @@ class TokoLangkahImporter
 
     public function import(string $dir): int
     {
-        $runId = DB::table('import_runs')->insertGetId([
-            'started_at' => now()->format('Y-m-d H:i:s'),
-            'source_dir' => $dir,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $paths = [];
-        foreach (self::FILES as $name) {
+        $files = [];
+        foreach (self::FILES as $type => $name) {
             $path = rtrim($dir, '/\\').DIRECTORY_SEPARATOR.$name;
             if (! is_file($path)) {
                 throw new RuntimeException("File wajib tidak ditemukan: {$path}");
             }
-            $paths[$name] = $path;
+            $files[$type] = [
+                'path' => $path,
+                'name' => $name,
+            ];
         }
 
-        DB::transaction(function () use ($paths) {
-            $ref = $this->read($paths['00-referensi.xlsx']);
-            $gudang = $this->read($paths['01-gudang.xlsx']);
-            $online = $this->read($paths['02-online.xlsx']);
-            $kasir = $this->read($paths['03-kasir.xlsx']);
+        return $this->importFiles($files, $dir);
+    }
 
-            $this->importLocations($ref['Lokasi']);
-            $this->importItems($ref['Produk']);
-            $this->importOpeningStock($ref['Stok Awal']);
-            $this->importBinSnapshot($gudang['Saldo BIN']);
-            $this->importOrders($online['Pesanan Online']);
-            $this->importOrderItems($online['Item Online']);
-            $this->importOnlineEvents($online['Proses Online']);
-            $this->importReturns($online['Retur Online']);
-            $this->importPos($kasir['Penjualan Kasir']);
-            $this->importPosItems($kasir['Item Kasir']);
-            $this->importActivities($gudang['Aktivitas']);
-            $this->importPhysicalCounts($gudang['Hitung Fisik']);
+    /**
+     * @param  array<string, array{path: string, name?: string}>  $files
+     */
+    public function importFiles(array $files, string $sourceLabel = 'external'): int
+    {
+        $this->inserted = 0;
+        $this->skipped = 0;
+        $this->warnings = [];
+        $this->processed = [];
+
+        if ($files === []) {
+            throw new RuntimeException('Minimal satu file Excel eksternal harus disediakan.');
+        }
+
+        /** @var array<string, array<string, list<array<string, mixed>>>> $workbooks */
+        $workbooks = [];
+        /** @var array<string, string> $fileNames */
+        $fileNames = [];
+
+        foreach ($files as $type => $entry) {
+            if (! isset(self::REQUIRED_SHEETS[$type])) {
+                throw new RuntimeException("Jenis file tidak dikenali: {$type}");
+            }
+
+            $path = $entry['path'];
+            if (! is_file($path)) {
+                throw new RuntimeException("File tidak ditemukan: {$path}");
+            }
+
+            $fileName = $entry['name'] ?? basename($path);
+            $sheets = $this->read($path, $fileName);
+
+            foreach (self::REQUIRED_SHEETS[$type] as $requiredSheet) {
+                if (! array_key_exists($requiredSheet, $sheets)) {
+                    throw new RuntimeException("Sheet '{$requiredSheet}' tidak ditemukan di file {$type} ({$fileName}).");
+                }
+            }
+
+            $workbooks[$type] = $sheets;
+            $fileNames[$type] = $fileName;
+        }
+
+        $runId = DB::table('import_runs')->insertGetId([
+            'started_at' => now()->format('Y-m-d H:i:s'),
+            'source_dir' => $sourceLabel,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::transaction(function () use ($workbooks, $fileNames): void {
+            $this->preloadExistingIds();
+
+            if (isset($workbooks['referensi'])) {
+                $refFile = $fileNames['referensi'];
+                $this->importLocations($workbooks['referensi']['Lokasi'], $refFile);
+                $this->importItems($workbooks['referensi']['Produk'], $refFile);
+                $this->importOpeningStock($workbooks['referensi']['Stok Awal'], $refFile);
+            }
+
+            if (isset($workbooks['gudang'])) {
+                $this->importBinSnapshot($workbooks['gudang']['Saldo BIN'], $fileNames['gudang']);
+            }
+
+            if (isset($workbooks['online'])) {
+                $onlineFile = $fileNames['online'];
+                $this->importOrders($workbooks['online']['Pesanan Online'], $onlineFile);
+                $this->importOrderItems($workbooks['online']['Item Online'], $onlineFile);
+                $this->importOnlineEvents($workbooks['online']['Proses Online'], $onlineFile);
+                $this->importReturns($workbooks['online']['Retur Online'], $onlineFile);
+            }
+
+            if (isset($workbooks['kasir'])) {
+                $kasirFile = $fileNames['kasir'];
+                $this->importPos($workbooks['kasir']['Penjualan Kasir'], $kasirFile);
+                $this->importPosItems($workbooks['kasir']['Item Kasir'], $kasirFile);
+            }
+
+            if (isset($workbooks['gudang'])) {
+                $gudangFile = $fileNames['gudang'];
+                $this->importActivities($workbooks['gudang']['Aktivitas'], $gudangFile);
+                $this->importPhysicalCounts($workbooks['gudang']['Hitung Fisik'], $gudangFile);
+            }
         });
 
         DB::table('import_runs')->where('id', $runId)->update([
@@ -99,11 +170,12 @@ class TokoLangkahImporter
     /**
      * @return array<string, list<array<string, mixed>>>
      */
-    private function read(string $path): array
+    private function read(string $path, ?string $displayName = null): array
     {
         $reader = IOFactory::createReaderForFile($path);
         $reader->setReadDataOnly(true);
         $spreadsheet = $reader->load($path);
+        $label = $displayName ?? basename($path);
 
         $result = [];
         foreach ($spreadsheet->getWorksheetIterator() as $sheet) {
@@ -138,7 +210,7 @@ class TokoLangkahImporter
                 }
             }
             $result[$sheet->getTitle()] = $rows;
-            $this->processed[] = ['file' => basename($path), 'sheet' => $sheet->getTitle(), 'rows' => count($rows)];
+            $this->processed[] = ['file' => $label, 'sheet' => $sheet->getTitle(), 'rows' => count($rows)];
         }
 
         $spreadsheet->disconnectWorksheets();
@@ -146,16 +218,49 @@ class TokoLangkahImporter
         return $result;
     }
 
+    private function preloadExistingIds(): void
+    {
+        $this->locationIds = [];
+        foreach (DB::table('locations')->get(['id', 'code']) as $row) {
+            $this->locationIds[(string) $row->code] = (int) $row->id;
+        }
+
+        $this->itemIds = [];
+        foreach (DB::table('items')->get(['id', 'sku']) as $row) {
+            $this->itemIds[(string) $row->sku] = (int) $row->id;
+        }
+
+        $this->binIds = [];
+        foreach (DB::table('bins')->get(['id', 'natural_key']) as $row) {
+            $this->binIds[(string) $row->natural_key] = (int) $row->id;
+        }
+
+        $this->orderIds = [];
+        foreach (DB::table('orders')->get(['id', 'order_no']) as $row) {
+            $this->orderIds[(string) $row->order_no] = (int) $row->id;
+        }
+
+        $this->orderItemIds = [];
+        foreach (DB::table('order_items')->get(['id', 'external_ref']) as $row) {
+            $this->orderItemIds[(string) $row->external_ref] = (int) $row->id;
+        }
+
+        $this->posIds = [];
+        foreach (DB::table('pos_transactions')->get(['id', 'receipt_no']) as $row) {
+            $this->posIds[(string) $row->receipt_no] = (int) $row->id;
+        }
+    }
+
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importLocations(array $rows): void
+    private function importLocations(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $code = $this->text($r['kode_lokasi'] ?? null);
             $name = $this->text($r['nama_lokasi'] ?? null);
             if ($code === null || $name === null) {
-                $this->warn('00-referensi.xlsx', 'Lokasi', $r['__row'], 'kode/nama lokasi kosong');
+                $this->warn($fileName, 'Lokasi', $r['__row'], 'kode/nama lokasi kosong');
 
                 continue;
             }
@@ -164,11 +269,11 @@ class TokoLangkahImporter
                 'code' => $code,
                 'name' => $name,
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('00-referensi.xlsx', 'Lokasi', $key, $r['__row']),
-                'source_file' => '00-referensi.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Lokasi', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Lokasi',
                 'source_row' => $r['__row'],
-            ], '00-referensi.xlsx', 'Lokasi', $r['__row']);
+            ]);
             $this->locationIds[$code] ??= (int) DB::table('locations')->where('natural_key', $key)->value('id');
         }
     }
@@ -176,12 +281,12 @@ class TokoLangkahImporter
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importItems(array $rows): void
+    private function importItems(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $sku = $this->text($r['sku'] ?? null);
             if ($sku === null) {
-                $this->warn('00-referensi.xlsx', 'Produk', $r['__row'], 'SKU kosong');
+                $this->warn($fileName, 'Produk', $r['__row'], 'SKU kosong');
 
                 continue;
             }
@@ -191,11 +296,11 @@ class TokoLangkahImporter
                 'jenis' => $this->text($r['jenis'] ?? null) ?? '-',
                 'ukuran' => $this->text($r['ukuran'] ?? null) ?? '-',
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('00-referensi.xlsx', 'Produk', $key, $r['__row']),
-                'source_file' => '00-referensi.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Produk', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Produk',
                 'source_row' => $r['__row'],
-            ], '00-referensi.xlsx', 'Produk', $r['__row']);
+            ]);
             $this->itemIds[$sku] ??= (int) DB::table('items')->where('natural_key', $key)->value('id');
         }
     }
@@ -203,7 +308,7 @@ class TokoLangkahImporter
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importOpeningStock(array $rows): void
+    private function importOpeningStock(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $sku = $this->text($r['sku'] ?? null);
@@ -211,7 +316,7 @@ class TokoLangkahImporter
             $itemId = $sku !== null ? ($this->itemIds[$sku] ?? null) : null;
             $locationId = $location !== null ? ($this->locationIds[$location] ?? null) : null;
             if ($itemId === null || $locationId === null) {
-                $this->warn('00-referensi.xlsx', 'Stok Awal', $r['__row'], "SKU/lokasi tidak dikenal ({$sku}/{$location})");
+                $this->warn($fileName, 'Stok Awal', $r['__row'], "SKU/lokasi tidak dikenal ({$sku}/{$location})");
 
                 continue;
             }
@@ -224,23 +329,23 @@ class TokoLangkahImporter
                 'source_ref' => $key,
                 'quantity' => $this->integer($r['jumlah'] ?? null),
                 'status' => 'active',
-                'affects_stock' => true,
+                'affects_stock' => 1,
                 'event_at' => $this->dateTime($r['waktu'] ?? null),
                 'recorded_at' => $this->dateTime($r['waktu'] ?? null),
                 'notes' => $this->text($r['keterangan'] ?? null),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('00-referensi.xlsx', 'Stok Awal', $key, $r['__row']),
-                'source_file' => '00-referensi.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Stok Awal', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Stok Awal',
                 'source_row' => $r['__row'],
-            ], '00-referensi.xlsx', 'Stok Awal', $r['__row']);
+            ]);
         }
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importBinSnapshot(array $rows): void
+    private function importBinSnapshot(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $sku = $this->text($r['sku'] ?? null);
@@ -250,12 +355,12 @@ class TokoLangkahImporter
             $itemId = $sku !== null ? ($this->itemIds[$sku] ?? null) : null;
             $locationId = $location !== null ? ($this->locationIds[$location] ?? null) : null;
             if ($itemId === null || $locationId === null || $bin === null || $idSaldo === null) {
-                $this->warn('01-gudang.xlsx', 'Saldo BIN', $r['__row'], "data tidak lengkap ({$idSaldo})");
+                $this->warn($fileName, 'Saldo BIN', $r['__row'], "data tidak lengkap ({$idSaldo})");
 
                 continue;
             }
 
-            $binId = $this->ensureBin($location, $locationId, $bin, $r['__row']);
+            $binId = $this->ensureBin($location, $locationId, $bin, $r['__row'], $fileName);
 
             $itemLocKey = "itemloc:{$sku}:{$location}:{$bin}";
             $this->put('item_locations', [
@@ -263,11 +368,11 @@ class TokoLangkahImporter
                 'location_id' => $locationId,
                 'bin_id' => $binId,
                 'natural_key' => $itemLocKey,
-                'row_fingerprint' => $this->fingerprint('01-gudang.xlsx', 'Saldo BIN', $itemLocKey, $r['__row']),
-                'source_file' => '01-gudang.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Saldo BIN', $itemLocKey, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Saldo BIN',
                 'source_row' => $r['__row'],
-            ], '01-gudang.xlsx', 'Saldo BIN', $r['__row']);
+            ]);
 
             $key = "saldo-bin:{$idSaldo}";
             $this->put('stock_movements', [
@@ -278,35 +383,35 @@ class TokoLangkahImporter
                 'source_ref' => $idSaldo,
                 'quantity' => $this->integer($r['jumlah_saat_ekspor'] ?? null),
                 'status' => 'snapshot',
-                'affects_stock' => false,
+                'affects_stock' => 0,
                 'event_at' => $this->dateTime($r['waktu_ekspor'] ?? null),
                 'recorded_at' => $this->dateTime($r['waktu_ekspor'] ?? null),
                 'notes' => 'Snapshot ekspor BIN; tidak dijumlahkan sebagai mutasi.',
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('01-gudang.xlsx', 'Saldo BIN', $key, $r['__row']),
-                'source_file' => '01-gudang.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Saldo BIN', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Saldo BIN',
                 'source_row' => $r['__row'],
-            ], '01-gudang.xlsx', 'Saldo BIN', $r['__row']);
+            ]);
         }
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importOrders(array $rows): void
+    private function importOrders(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $orderNo = $this->text($r['nomor_pesanan'] ?? null);
             if ($orderNo === null) {
-                $this->warn('02-online.xlsx', 'Pesanan Online', $r['__row'], 'nomor pesanan kosong');
+                $this->warn($fileName, 'Pesanan Online', $r['__row'], 'nomor pesanan kosong');
 
                 continue;
             }
             $location = $this->text($r['lokasi'] ?? null);
             $locationId = $location !== null ? ($this->locationIds[$location] ?? null) : null;
             if ($location !== null && $locationId === null) {
-                $this->warn('02-online.xlsx', 'Pesanan Online', $r['__row'], "lokasi tidak dikenal ({$location})");
+                $this->warn($fileName, 'Pesanan Online', $r['__row'], "lokasi tidak dikenal ({$location})");
             }
 
             $key = "pesanan:{$orderNo}";
@@ -319,11 +424,11 @@ class TokoLangkahImporter
                 'paid_on' => $this->dateOnly($r['tanggal_bayar'] ?? null),
                 'recorded_at' => $this->dateTime($r['waktu_catat'] ?? null),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('02-online.xlsx', 'Pesanan Online', $key, $r['__row']),
-                'source_file' => '02-online.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Pesanan Online', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Pesanan Online',
                 'source_row' => $r['__row'],
-            ], '02-online.xlsx', 'Pesanan Online', $r['__row']);
+            ]);
             $this->orderIds[$orderNo] ??= (int) DB::table('orders')->where('natural_key', $key)->value('id');
         }
     }
@@ -331,7 +436,7 @@ class TokoLangkahImporter
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importOrderItems(array $rows): void
+    private function importOrderItems(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $ref = $this->text($r['id_item'] ?? null);
@@ -340,7 +445,7 @@ class TokoLangkahImporter
             $orderId = $orderNo !== null ? ($this->orderIds[$orderNo] ?? null) : null;
             $itemId = $sku !== null ? ($this->itemIds[$sku] ?? null) : null;
             if ($ref === null || $orderId === null || $itemId === null) {
-                $this->warn('02-online.xlsx', 'Item Online', $r['__row'], "data tidak lengkap ({$ref}/{$orderNo}/{$sku})");
+                $this->warn($fileName, 'Item Online', $r['__row'], "data tidak lengkap ({$ref}/{$orderNo}/{$sku})");
 
                 continue;
             }
@@ -353,11 +458,11 @@ class TokoLangkahImporter
                 'qty' => $this->integer($r['jumlah'] ?? null),
                 'returned_qty' => $this->integer($r['jumlah_retur'] ?? null),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('02-online.xlsx', 'Item Online', $key, $r['__row']),
-                'source_file' => '02-online.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Item Online', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Item Online',
                 'source_row' => $r['__row'],
-            ], '02-online.xlsx', 'Item Online', $r['__row']);
+            ]);
             $this->orderItemIds[$ref] ??= (int) DB::table('order_items')->where('natural_key', $key)->value('id');
         }
     }
@@ -365,14 +470,14 @@ class TokoLangkahImporter
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importOnlineEvents(array $rows): void
+    private function importOnlineEvents(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $ref = $this->text($r['id_proses'] ?? null);
             $itemRef = $this->text($r['id_item'] ?? null);
             $itemId = $itemRef !== null ? ($this->orderItemIds[$itemRef] ?? null) : null;
             if ($ref === null || $itemId === null) {
-                $this->warn('02-online.xlsx', 'Proses Online', $r['__row'], "id_proses/item tidak dikenal ({$ref}/{$itemRef})");
+                $this->warn($fileName, 'Proses Online', $r['__row'], "id_proses/item tidak dikenal ({$ref}/{$itemRef})");
 
                 continue;
             }
@@ -395,25 +500,25 @@ class TokoLangkahImporter
                 'stock_effect_at' => $this->dateTime($r['waktu_efek_stok'] ?? null),
                 'finished_at' => null,
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('02-online.xlsx', 'Proses Online', $key, $r['__row']),
-                'source_file' => '02-online.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Proses Online', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Proses Online',
                 'source_row' => $r['__row'],
-            ], '02-online.xlsx', 'Proses Online', $r['__row']);
+            ]);
         }
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importReturns(array $rows): void
+    private function importReturns(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $ref = $this->text($r['id_retur'] ?? null);
             $orderNo = $this->text($r['nomor_pesanan'] ?? null);
             $orderId = $orderNo !== null ? ($this->orderIds[$orderNo] ?? null) : null;
             if ($ref === null || $orderId === null) {
-                $this->warn('02-online.xlsx', 'Retur Online', $r['__row'], "data retur tidak lengkap ({$ref}/{$orderNo})");
+                $this->warn($fileName, 'Retur Online', $r['__row'], "data retur tidak lengkap ({$ref}/{$orderNo})");
 
                 continue;
             }
@@ -435,30 +540,30 @@ class TokoLangkahImporter
                 'stock_effect_at' => null,
                 'finished_at' => $this->dateTime($r['waktu_selesai'] ?? null),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('02-online.xlsx', 'Retur Online', $key, $r['__row']),
-                'source_file' => '02-online.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Retur Online', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Retur Online',
                 'source_row' => $r['__row'],
-            ], '02-online.xlsx', 'Retur Online', $r['__row']);
+            ]);
         }
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importPos(array $rows): void
+    private function importPos(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $receiptNo = $this->text($r['nomor_struk'] ?? null);
             if ($receiptNo === null) {
-                $this->warn('03-kasir.xlsx', 'Penjualan Kasir', $r['__row'], 'nomor struk kosong');
+                $this->warn($fileName, 'Penjualan Kasir', $r['__row'], 'nomor struk kosong');
 
                 continue;
             }
             $location = $this->text($r['lokasi'] ?? null);
             $locationId = $location !== null ? ($this->locationIds[$location] ?? null) : null;
             if ($locationId === null) {
-                $this->warn('03-kasir.xlsx', 'Penjualan Kasir', $r['__row'], "lokasi tidak dikenal ({$location})");
+                $this->warn($fileName, 'Penjualan Kasir', $r['__row'], "lokasi tidak dikenal ({$location})");
 
                 continue;
             }
@@ -472,11 +577,11 @@ class TokoLangkahImporter
                 'return_flag' => (string) ($this->text($r['flag_retur'] ?? null) ?? '0'),
                 'recorded_at' => $this->dateTime($r['waktu_catat'] ?? null),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('03-kasir.xlsx', 'Penjualan Kasir', $key, $r['__row']),
-                'source_file' => '03-kasir.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Penjualan Kasir', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Penjualan Kasir',
                 'source_row' => $r['__row'],
-            ], '03-kasir.xlsx', 'Penjualan Kasir', $r['__row']);
+            ]);
             $this->posIds[$receiptNo] ??= (int) DB::table('pos_transactions')->where('natural_key', $key)->value('id');
         }
     }
@@ -484,7 +589,7 @@ class TokoLangkahImporter
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importPosItems(array $rows): void
+    private function importPosItems(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $ref = $this->text($r['id_item'] ?? null);
@@ -493,7 +598,7 @@ class TokoLangkahImporter
             $posId = $receiptNo !== null ? ($this->posIds[$receiptNo] ?? null) : null;
             $itemId = $sku !== null ? ($this->itemIds[$sku] ?? null) : null;
             if ($ref === null || $posId === null || $itemId === null) {
-                $this->warn('03-kasir.xlsx', 'Item Kasir', $r['__row'], "data tidak lengkap ({$ref}/{$receiptNo}/{$sku})");
+                $this->warn($fileName, 'Item Kasir', $r['__row'], "data tidak lengkap ({$ref}/{$receiptNo}/{$sku})");
 
                 continue;
             }
@@ -505,7 +610,7 @@ class TokoLangkahImporter
                 $binNatural = 'bin:'.DB::table('locations')->where('id', $locationId)->value('code').":{$binCode}";
                 $binId = DB::table('bins')->where('natural_key', $binNatural)->value('id');
                 if ($binId === null) {
-                    $this->warn('03-kasir.xlsx', 'Item Kasir', $r['__row'], "BIN tidak ditemukan pada lokasi struk ({$binCode})");
+                    $this->warn($fileName, 'Item Kasir', $r['__row'], "BIN tidak ditemukan pada lokasi struk ({$binCode})");
                 }
             }
 
@@ -518,18 +623,18 @@ class TokoLangkahImporter
                 'qty' => $this->integer($r['jumlah'] ?? null),
                 'recorded_at' => $this->dateTime($r['waktu_catat'] ?? null),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('03-kasir.xlsx', 'Item Kasir', $key, $r['__row']),
-                'source_file' => '03-kasir.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Item Kasir', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Item Kasir',
                 'source_row' => $r['__row'],
-            ], '03-kasir.xlsx', 'Item Kasir', $r['__row']);
+            ]);
         }
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importActivities(array $rows): void
+    private function importActivities(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $ref = $this->text($r['id_aktivitas'] ?? null);
@@ -538,7 +643,7 @@ class TokoLangkahImporter
             $itemId = $sku !== null ? ($this->itemIds[$sku] ?? null) : null;
             $locationId = $location !== null ? ($this->locationIds[$location] ?? null) : null;
             if ($ref === null || $itemId === null || $locationId === null) {
-                $this->warn('01-gudang.xlsx', 'Aktivitas', $r['__row'], "data tidak lengkap ({$ref}/{$sku}/{$location})");
+                $this->warn($fileName, 'Aktivitas', $r['__row'], "data tidak lengkap ({$ref}/{$sku}/{$location})");
 
                 continue;
             }
@@ -566,7 +671,7 @@ class TokoLangkahImporter
                 'source_ref' => $ref,
                 'quantity' => $this->integer($r['jumlah'] ?? null),
                 'status' => $this->text($r['status'] ?? null) ?? 'tidak_dikenal',
-                'affects_stock' => $this->integer($r['mengubah_stok'] ?? null) === 1,
+                'affects_stock' => $this->integer($r['mengubah_stok'] ?? null) === 1 ? 1 : 0,
                 'event_at' => $this->dateTime($r['waktu_kejadian'] ?? null),
                 'recorded_at' => $this->dateTime($r['waktu_masuk_laporan'] ?? null),
                 'notes' => implode('; ', [
@@ -575,18 +680,18 @@ class TokoLangkahImporter
                     'id_detail_asal='.($this->text($r['id_detail_asal'] ?? null) ?? '-'),
                 ]),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('01-gudang.xlsx', 'Aktivitas', $key, $r['__row']),
-                'source_file' => '01-gudang.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Aktivitas', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Aktivitas',
                 'source_row' => $r['__row'],
-            ], '01-gudang.xlsx', 'Aktivitas', $r['__row']);
+            ]);
         }
     }
 
     /**
      * @param  array<int, array<string, mixed>>  $rows
      */
-    private function importPhysicalCounts(array $rows): void
+    private function importPhysicalCounts(array $rows, string $fileName): void
     {
         foreach ($rows as $r) {
             $ref = $this->text($r['id_baris'] ?? null);
@@ -595,7 +700,7 @@ class TokoLangkahImporter
             $itemId = $sku !== null ? ($this->itemIds[$sku] ?? null) : null;
             $locationId = $location !== null ? ($this->locationIds[$location] ?? null) : null;
             if ($ref === null || $itemId === null || $locationId === null) {
-                $this->warn('01-gudang.xlsx', 'Hitung Fisik', $r['__row'], "data tidak lengkap ({$ref}/{$sku}/{$location})");
+                $this->warn($fileName, 'Hitung Fisik', $r['__row'], "data tidak lengkap ({$ref}/{$sku}/{$location})");
 
                 continue;
             }
@@ -621,15 +726,15 @@ class TokoLangkahImporter
                 'counted_qty' => $this->integer($r['jumlah_dihitung'] ?? null),
                 'recorded_diff' => $this->integer($r['selisih_dicatat'] ?? null),
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('01-gudang.xlsx', 'Hitung Fisik', $key, $r['__row']),
-                'source_file' => '01-gudang.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Hitung Fisik', $key, $r['__row']),
+                'source_file' => $fileName,
                 'source_sheet' => 'Hitung Fisik',
                 'source_row' => $r['__row'],
-            ], '01-gudang.xlsx', 'Hitung Fisik', $r['__row']);
+            ]);
         }
     }
 
-    private function ensureBin(string $locationCode, int $locationId, string $binCode, int $sourceRow): int
+    private function ensureBin(string $locationCode, int $locationId, string $binCode, int $sourceRow, string $fileName): int
     {
         $key = "bin:{$locationCode}:{$binCode}";
         if (! isset($this->binIds[$key])) {
@@ -637,11 +742,11 @@ class TokoLangkahImporter
                 'location_id' => $locationId,
                 'code' => $binCode,
                 'natural_key' => $key,
-                'row_fingerprint' => $this->fingerprint('01-gudang.xlsx', 'Saldo BIN', $key, $sourceRow),
-                'source_file' => '01-gudang.xlsx',
+                'row_fingerprint' => $this->fingerprint($fileName, 'Saldo BIN', $key, $sourceRow),
+                'source_file' => $fileName,
                 'source_sheet' => 'Saldo BIN',
                 'source_row' => $sourceRow,
-            ], '01-gudang.xlsx', 'Saldo BIN', $sourceRow);
+            ]);
             $this->binIds[$key] = (int) DB::table('bins')->where('natural_key', $key)->value('id');
         }
 
@@ -651,7 +756,7 @@ class TokoLangkahImporter
     /**
      * @param  array<string, mixed>  $row
      */
-    private function put(string $table, array $row, string $file, string $sheet, int $sourceRow): void
+    private function put(string $table, array $row): void
     {
         $row['created_at'] = now();
         $row['updated_at'] = now();

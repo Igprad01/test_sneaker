@@ -8,16 +8,53 @@ use Throwable;
 
 class TokoImport extends Command
 {
-    protected $signature = 'toko:import {--dir=data : Folder berisi empat file Excel}';
+    protected $signature = 'toko:import
+        {--dir=data : Folder berisi empat file Excel}
+        {--referensi= : Path file Excel referensi eksternal}
+        {--gudang= : Path file Excel gudang eksternal}
+        {--online= : Path file Excel pesanan online eksternal}
+        {--kasir= : Path file Excel kasir eksternal}';
 
-    protected $description = 'Impor empat file Excel Toko Langkah ke database (idempoten)';
+    protected $description = 'Impor file Excel Toko Langkah dari folder atau path eksternal ke database (idempoten)';
 
     public function handle(TokoLangkahImporter $importer): int
     {
-        $dir = (string) $this->option('dir');
-        $dirPath = str_starts_with($dir, DIRECTORY_SEPARATOR) || preg_match('/^[A-Za-z]:[\\\\\/]/', $dir)
-            ? $dir
-            : base_path($dir);
+        $externalFiles = [];
+        foreach (['referensi', 'gudang', 'online', 'kasir'] as $type) {
+            $option = trim((string) ($this->option($type) ?? ''));
+            if ($option === '') {
+                continue;
+            }
+
+            $filePath = $this->resolvePath($option);
+            if (! is_file($filePath)) {
+                $this->error("File {$type} tidak ditemukan: {$filePath}");
+
+                return self::FAILURE;
+            }
+
+            $externalFiles[$type] = [
+                'path' => $filePath,
+                'name' => basename($filePath),
+            ];
+        }
+
+        if ($externalFiles !== []) {
+            try {
+                $importer->importFiles($externalFiles, 'cli-external');
+            } catch (Throwable $e) {
+                $this->error('Impor gagal: '.$e->getMessage());
+
+                return self::FAILURE;
+            }
+
+            $this->info('Import Toko Langkah selesai.');
+            $this->line('Sumber: file eksternal ('.count($externalFiles).' file)');
+
+            return $this->renderResult($importer);
+        }
+
+        $dirPath = $this->resolvePath((string) $this->option('dir'));
 
         if (! is_dir($dirPath)) {
             $this->error("Folder tidak ditemukan: {$dirPath}");
@@ -35,6 +72,19 @@ class TokoImport extends Command
 
         $this->info('Import Toko Langkah selesai.');
         $this->line('Folder: '.$dirPath);
+
+        return $this->renderResult($importer);
+    }
+
+    private function resolvePath(string $path): string
+    {
+        return str_starts_with($path, DIRECTORY_SEPARATOR) || preg_match('/^[A-Za-z]:[\\\\\/]/', $path) === 1
+            ? $path
+            : base_path($path);
+    }
+
+    private function renderResult(TokoLangkahImporter $importer): int
+    {
         $this->newLine();
 
         $this->table(
