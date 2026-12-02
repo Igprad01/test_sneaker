@@ -1,6 +1,6 @@
 # Toko Langkah — Alat Rekonsiliasi Stok & Pesanan
 
-Program Laravel (PHP 8.3+) dengan **database relasional SQLite**. Tersedia dua antarmuka yang memakai logika yang sama: **perintah terminal (Artisan)** dan **halaman web Tailwind** di `/toko`. SQLite dipilih agar penguji bisa langsung menjalankan dari kosong tanpa server database tambahan; skema dan query tetap kompatibel dengan MySQL (cukup ubah `DB_*` di `.env`).
+Program Laravel (PHP 8.3+) dengan **database relasional MySQL**. Antarmuka utama yang memenuhi tugas adalah **perintah terminal (Artisan)**; sebagai tambahan, tersedia halaman web Tailwind di `/toko` yang memakai logika yang sama. MySQL dipilih agar penguji bisa langsung menjalankan dari kosong tanpa server database tambahan; skema dan query tetap kompatibel dengan MySQL (cukup ubah `DB_*` di `.env`).
 
 Semua data bisnis berasal dari empat file di `data/` dan **tidak ada file Excel yang diubah**. Setiap baris yang disimpan mencatat `source_file`, `source_sheet`, dan `source_row` (baris Excel 1-based).
 
@@ -34,8 +34,9 @@ items     1─N stock_movements N─1 locations / bins
 orders    1─N order_items N─1 items
 orders    1─N order_events
 orders    1─N pos_transactions 1─N pos_transaction_items
-import_runs 1─N (stock_movements, order_events, pos_transactions, physical_stock_counts)
 ```
+
+`import_runs` adalah log eksekusi impor; tidak ada foreign key dari tabel bisnis ke tabel ini. Jejak asal setiap baris bisnis ada di `source_file`, `source_sheet`, dan `source_row`.
 
 Catatan desain penting:
 
@@ -50,7 +51,7 @@ Catatan desain penting:
 | `00-referensi` / `Stok Awal` | `waktu` = `2026-11-01 00:00:00` | saldo pembuka; semua mutasi dihitung dari titik ini |
 | `01-gudang` / `Aktivitas` | **`waktu_kejadian`** | waktu bisnis kejadian; `waktu_masuk_laporan` hanya jejak kapan laporan masuk dan bisa telat, jadi tidak dipakai menggeser waktu stok |
 | `01-gudang` / `Saldo BIN` | `waktu_ekspor` | waktu snapshot; hanya bukti, bukan mutasi |
-| `01-gudang` / `Hitung Fisik` | `waktu_mulai` / `waktu_baris` | waktu kegiatan hitung fisik yang sebenarnya (bisa jauh di luar periode data) |
+| `01-gudang` / `Hitung Fisik` | **`waktu_baris`** (pembanding); `waktu_mulai` (mulai) | `waktu_baris` adalah waktu baris hitung yang dibandingkan dengan ledger; `waktu_mulai` hanya disimpan sebagai `started_at` |
 | `02-online` / `Pesanan Online` | `waktu_pesan`, `waktu_catat`, `tanggal_bayar` | `waktu_pesan` = kejadian pesanan; `waktu_catat` = kapan status dicatat; `tanggal_bayar` hanya tanggal (tanpa jam) |
 | `02-online` / `Proses Online` | `waktu_catat`, `waktu_kemas`, `waktu_ubah`, `waktu_efek_stok` | waktu proses dibuat, waktu barang dikemas, waktu status diubah; `waktu_efek_stok` kosong di seluruh data |
 | `02-online` / `Retur Online` | `waktu_catat`, `waktu_selesai` | retur dicatat dan retur selesai |
@@ -92,26 +93,31 @@ Prasyarat: PHP 8.3+ dengan ekstensi **`zip`** aktif (dibutuhkan PhpSpreadsheet).
 
 ```bash
 composer install
-npm install
-npm run build
 copy .env.example .env          # Windows; Linux/macOS: cp .env.example .env
 php artisan key:generate
 # buat file database kosong bila belum ada
-type nul > database\database.sqlite   # Windows
+type nul > test_sneaker   # Windows
+# Linux/macOS: touch test_sneaker
 php artisan migrate:fresh
 ```
 
-`.env.example` sudah memakai `DB_CONNECTION=sqlite` dan `DB_DATABASE` default `database/database.sqlite`. Untuk MySQL, ubah `DB_CONNECTION=mysql`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, lalu jalankan `php artisan migrate:fresh`.
+`.env.example` memakai `DB_CONNECTION=mysql`; karena `DB_DATABASE` dibiarkan default, Laravel memakai `test_sneaker`. Untuk MySQL, ubah `DB_CONNECTION=mysql`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, lalu jalankan `php artisan migrate:fresh`.
 
 `php artisan migrate:fresh` membuat seluruh 12 tabel dari nol tanpa error.
 
-### 2.1 Antarmuka Web
+Langkah di atas cukup untuk menjalankan CLI. Bagian 2.1 hanya diperlukan bila ingin memakai halaman web.
+
+### 2.1 Antarmuka Web (Opsional)
+
+Halaman web tidak diwajibkan oleh tugas; jalur wajibnya adalah CLI. Untuk memakainya:
 
 ```bash
+npm install
+npm run build
 php artisan serve
 ```
 
-Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman ini publik, tidak perlu login, dan memakai service yang sama dengan perintah terminal sehingga hasilnya identik.
+Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman ini publik, tidak perlu login, dan memakai service yang sama dengan perintah terminal sehingga hasilnya identik. PHP yang dipakai web server (Apache/Laragon) juga harus memuat ekstensi `zip`; setelah mengaktifkannya, restart Apache.
 
 | Halaman | Fungsi |
 |---|---|
@@ -181,6 +187,7 @@ Mekanismenya:
 - Setiap baris punya `natural_key` unik yang berasal dari kunci bisnis sumber, misalnya `aktivitas:ACT-0019`, `pesanan:ORD-0057`, `order-item:OL-0058`, `proses:FUL-0057`, `retur:RET-0001`, `struk:POS-0060`, `struk-item:SL-0086`, `hitung:CL-0003`, `stok-awal:SKU-0045:CABANG-PUSAT`, `saldo-bin:BAL-0032`, `produk:SKU-0045`.
 - Setiap baris juga punya `row_fingerprint` = SHA-256 dari `source_file | source_sheet | natural_key | source_row` sebagai jejak audit.
 - Penyimpanan memakai `insertOrIgnore` di dalam satu `DB::transaction()`. Karena `natural_key` unik, file yang sama (bahkan yang namanya berubah) tidak menambah transaksi baru.
+- `import_runs` bertambah satu baris setiap eksekusi sebagai log audit. Yang dimaksud “jumlah transaksi tetap” adalah tabel bisnis di atas, bukan log impor.
 
 ---
 
@@ -415,14 +422,14 @@ Program tidak perlu diubah untuk file baru yang **struktur sheet dan kolomnya sa
 php artisan test
 ```
 
-Empat berkas tes utama (database SQLite in-memory, file Excel tidak diubah):
+Empat berkas tes utama (database MySQL in-memory, file Excel tidak diubah):
 
 - `tests/Feature/ImportIdempotencyTest.php` — impor dua kali; jumlah semua tabel transaksi identik; `source_file`/`source_sheet`/`source_row` terisi; MD5 file Excel tidak berubah.
 - `tests/Feature/CekStokCommandTest.php` — perhitungan stok pada waktu tertentu beserta baris bukti; penolakan format waktu; SKU tanpa stok awal; perbandingan hitung fisik yang tidak valid (cakupan BIN + waktu) dan yang valid (SKU, cakupan, waktu sama).
 - `tests/Feature/CekPesananCommandTest.php` — dua keputusan terpisah; kasus tanpa bukti bayar (`ORD-0057`), kasus batal+retur yang masih tercatat dikemas (`ORD-0006`), kasus sudah diserahkan (`ORD-0005`), dan nomor pesanan tidak dikenal.
 - `tests/Feature/TokoUiTest.php` — halaman `/toko` tampil, hasil 34 unit + bukti `ACT-0019`, penolakan waktu tidak valid, dua keputusan untuk `ORD-0057`, dan tombol impor mengisi database.
 
-Seluruh suite (termasuk tes bawaan proyek) lulus: **53 tes, 182 assertion**. Pemeriksaan gaya dan tipe juga bersih:
+Seluruh suite (termasuk tes bawaan proyek) lulus: **53 tes, 183 assertion**. Pemeriksaan gaya dan tipe juga bersih:
 
 ```bash
 vendor/bin/pint --test
