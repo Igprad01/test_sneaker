@@ -114,7 +114,7 @@ npm run build
 php artisan serve
 ```
 
-Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman ini publik, tidak perlu login, memakai layout **sidebar** responsif (`Ringkasan`, `Impor Excel`, `Rekap Stok Terakhir`, `Cek Stok`, `Cek Pesanan`), dan memakai service yang sama dengan perintah terminal sehingga hasilnya identik. PHP yang dipakai web server (Apache/Laragon) juga harus memuat ekstensi `zip`; setelah mengaktifkannya, restart Apache.
+Buka `http://127.0.0.1:8000/toko` (root `/` otomatis diarahkan ke sini). Halaman ini publik, tidak perlu login, dan memakai service yang sama dengan perintah terminal sehingga hasilnya identik. PHP yang dipakai web server (Apache/Laragon) juga harus memuat ekstensi `zip`; setelah mengaktifkannya, restart Apache.
 
 | Halaman                                   | Fungsi                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,5 +1,7 @@
 @extends('toko.layout')
 
+@section('breadcrumb', 'Cek Stok')
+
 @section('content')
     <div class="space-y-6">
         <div class="flex flex-wrap items-end justify-between gap-3">
