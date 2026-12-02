@@ -5,6 +5,7 @@ namespace App\Services;
 use Carbon\Carbon;
 use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use RuntimeException;
@@ -26,7 +27,18 @@ class TokoLangkahImporter
         'kasir' => ['Penjualan Kasir', 'Item Kasir'],
     ];
 
+    /** @var list<string> */
+    private const METADATA_COLUMNS = [
+        'natural_key',
+        'row_fingerprint',
+        'source_file',
+        'source_sheet',
+        'source_row',
+    ];
+
     public int $inserted = 0;
+
+    public int $updated = 0;
 
     public int $skipped = 0;
 
@@ -54,7 +66,7 @@ class TokoLangkahImporter
     /** @var list<array{file: string, sheet: string, rows: int}> */
     public array $processed = [];
 
-    public function import(string $dir): int
+    public function import(string $dir, bool $replaceAll = false): int
     {
         $files = [];
         foreach (self::FILES as $type => $name) {
@@ -68,15 +80,16 @@ class TokoLangkahImporter
             ];
         }
 
-        return $this->importFiles($files, $dir);
+        return $this->importFiles($files, $dir, $replaceAll);
     }
 
     /**
      * @param  array<string, array{path: string, name?: string}>  $files
      */
-    public function importFiles(array $files, string $sourceLabel = 'external'): int
+    public function importFiles(array $files, string $sourceLabel = 'external', bool $replaceAll = false): int
     {
         $this->inserted = 0;
+        $this->updated = 0;
         $this->skipped = 0;
         $this->warnings = [];
         $this->processed = [];
@@ -120,7 +133,11 @@ class TokoLangkahImporter
             'updated_at' => now(),
         ]);
 
-        DB::transaction(function () use ($workbooks, $fileNames): void {
+        DB::transaction(function () use ($workbooks, $fileNames, $replaceAll): void {
+            if ($replaceAll) {
+                $this->clearBusinessTables();
+            }
+
             $this->preloadExistingIds();
 
             if (isset($workbooks['referensi'])) {
@@ -155,14 +172,19 @@ class TokoLangkahImporter
             }
         });
 
-        DB::table('import_runs')->where('id', $runId)->update([
+        $runUpdate = [
             'finished_at' => now()->format('Y-m-d H:i:s'),
             'files' => json_encode($this->processed),
             'rows_inserted' => $this->inserted,
             'rows_skipped' => $this->skipped,
             'notes' => $this->warnings === [] ? null : implode("\n", $this->warnings),
             'updated_at' => now(),
-        ]);
+        ];
+        if (Schema::hasColumn('import_runs', 'rows_updated')) {
+            $runUpdate['rows_updated'] = $this->updated;
+        }
+
+        DB::table('import_runs')->where('id', $runId)->update($runUpdate);
 
         return $runId;
     }
@@ -216,6 +238,25 @@ class TokoLangkahImporter
         $spreadsheet->disconnectWorksheets();
 
         return $result;
+    }
+
+    private function clearBusinessTables(): void
+    {
+        foreach ([
+            'physical_stock_counts',
+            'stock_movements',
+            'pos_transaction_items',
+            'pos_transactions',
+            'order_events',
+            'order_items',
+            'orders',
+            'item_locations',
+            'bins',
+            'items',
+            'locations',
+        ] as $table) {
+            DB::table($table)->delete();
+        }
     }
 
     private function preloadExistingIds(): void
@@ -758,15 +799,74 @@ class TokoLangkahImporter
      */
     private function put(string $table, array $row): void
     {
-        $row['created_at'] = now();
-        $row['updated_at'] = now();
+        $naturalKey = (string) ($row['natural_key'] ?? '');
+        $existing = $naturalKey !== ''
+            ? DB::table($table)->where('natural_key', $naturalKey)->first()
+            : null;
 
-        $inserted = DB::table($table)->insertOrIgnore($row);
-        if ($inserted > 0) {
-            $this->inserted++;
-        } else {
-            $this->skipped++;
+        if ($existing === null) {
+            $row['created_at'] = now();
+            $row['updated_at'] = now();
+            $inserted = DB::table($table)->insertOrIgnore($row);
+            if ($inserted > 0) {
+                $this->inserted++;
+            } else {
+                $this->skipped++;
+            }
+
+            return;
         }
+
+        $dataChanged = false;
+        $metaChanged = false;
+
+        foreach ($row as $column => $value) {
+            $current = $existing->{$column} ?? null;
+            if ($this->valuesMatch($current, $value)) {
+                continue;
+            }
+
+            if (in_array($column, self::METADATA_COLUMNS, true)) {
+                $metaChanged = true;
+            } else {
+                $dataChanged = true;
+            }
+        }
+
+        if ($dataChanged) {
+            $update = $row;
+            unset($update['natural_key']);
+            $update['updated_at'] = now();
+            DB::table($table)->where('id', $existing->id)->update($update);
+            $this->updated++;
+
+            return;
+        }
+
+        if ($metaChanged) {
+            DB::table($table)->where('id', $existing->id)->update([
+                'row_fingerprint' => $row['row_fingerprint'],
+                'source_file' => $row['source_file'],
+                'source_sheet' => $row['source_sheet'],
+                'source_row' => $row['source_row'],
+                'updated_at' => now(),
+            ]);
+        }
+
+        $this->skipped++;
+    }
+
+    private function valuesMatch(mixed $current, mixed $incoming): bool
+    {
+        if ($current === null && $incoming === null) {
+            return true;
+        }
+
+        if ($current === null || $incoming === null) {
+            return false;
+        }
+
+        return (string) $current === (string) $incoming;
     }
 
     private function warn(string $file, string $sheet, int $row, string $message): void

@@ -70,9 +70,9 @@ class TokoCekStok extends Command
         $this->line('Asumsi dan rumus:');
         $this->line('  jumlah = stok awal + SUM(quantity) dari stock_movements yang affects_stock=1,');
         $this->line('           status=active, dan event_at (waktu_kejadian) <= waktu cek.');
-        $this->line('  - Stok Awal (00-referensi / Stok Awal) dipakai sebagai saldo pembuka 2026-11-01 00:00:00.');
+        $this->line('  - Stok Awal (00-referensi / Stok Awal) dipakai sebagai saldo pembuka per '.($result->firstOpening ?? '-').'.');
         $this->line('  - Hanya 01-gudang / Aktivitas dengan mengubah_stok=1 dan status=active yang dijumlahkan.');
-        $this->line('  - Baris berjenis "reserved" dengan mengubah_stok=0 TIDAK mengurangi stok (ACT-0466).');
+        $this->line('  - Baris dengan mengubah_stok=0 (seperti "reserved") TIDAK mengurangi stok.');
         $this->line('  - Saldo BIN adalah snapshot bukti pada waktu_ekspor, bukan mutasi; '.$result->snapshots.' baris tidak dijumlahkan.');
         $this->line('  - Item Kasir/Item Online tidak dijumlahkan ulang karena efeknya sudah tercatat di Aktivitas.');
         if ($result->excluded > 0) {

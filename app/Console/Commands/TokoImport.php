@@ -13,7 +13,8 @@ class TokoImport extends Command
         {--referensi= : Path file Excel referensi eksternal}
         {--gudang= : Path file Excel gudang eksternal}
         {--online= : Path file Excel pesanan online eksternal}
-        {--kasir= : Path file Excel kasir eksternal}';
+        {--kasir= : Path file Excel kasir eksternal}
+        {--fresh : Kosongkan data bisnis lama sebelum mengimpor}';
 
     protected $description = 'Impor file Excel Toko Langkah dari folder atau path eksternal ke database (idempoten)';
 
@@ -39,9 +40,11 @@ class TokoImport extends Command
             ];
         }
 
+        $fresh = (bool) $this->option('fresh');
+
         if ($externalFiles !== []) {
             try {
-                $importer->importFiles($externalFiles, 'cli-external');
+                $importer->importFiles($externalFiles, 'cli-external', $fresh);
             } catch (Throwable $e) {
                 $this->error('Impor gagal: '.$e->getMessage());
 
@@ -63,7 +66,7 @@ class TokoImport extends Command
         }
 
         try {
-            $importer->import($dirPath);
+            $importer->import($dirPath, $fresh);
         } catch (Throwable $e) {
             $this->error('Impor gagal: '.$e->getMessage());
 
@@ -94,7 +97,8 @@ class TokoImport extends Command
 
         $this->newLine();
         $this->line('Baris baru disimpan : '.$importer->inserted);
-        $this->line('Baris duplikat dilewati : '.$importer->skipped);
+        $this->line('Baris diperbarui    : '.$importer->updated);
+        $this->line('Baris sama dilewati : '.$importer->skipped);
 
         if ($importer->warnings !== []) {
             $this->newLine();
