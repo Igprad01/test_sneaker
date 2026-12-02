@@ -1,0 +1,4 @@
+## CARA MENJALANKAN APP
+
+# 1. 
+ 
